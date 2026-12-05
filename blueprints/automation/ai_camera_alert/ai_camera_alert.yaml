@@ -1,5 +1,5 @@
 blueprint:
-  name: AI Camera Alert v1.5.0
+  name: AI Camera Alert v1.6.0
   description: >
     Sends an AI-described camera notification when a person or vehicle
     detection sensor turns on. Built on Home Assistant's AI Task
@@ -138,9 +138,23 @@ blueprint:
           selector:
             text:
               multiline: true
+        frame_count:
+          name: Frames sent to the AI
+          description: >
+            3 gives the AI the most to judge movement from (parked or arriving
+            cars). 2 is about 2 seconds faster and is enough for views without
+            cars, such as a walkway.
+          default: "3"
+          selector:
+            select:
+              options:
+                - label: 2 frames (faster)
+                  value: "2"
+                - label: 3 frames
+                  value: "3"
         frame_interval:
           name: Time between frames
-          description: Gap between the three substream frames.
+          description: Gap between the substream frames.
           default: 0.7
           selector:
             number:
@@ -338,6 +352,9 @@ variables:
   urgent_criteria: !input urgent_criteria
   extra_instructions: !input extra_instructions
   frame_interval: !input frame_interval
+  frame_count_input: !input frame_count
+  frame_count: "{{ 2 if (frame_count_input | string | trim) == '2' else 3 }}"
+  frame_numbers: "{{ range(1, (frame_count | int(3)) + 1) | map('string') | list }}"
   fallback_notify: !input fallback_notify
   notify_animals: !input notify_animals
   trigger_sensors: !input trigger_sensors
@@ -445,14 +462,18 @@ actions:
             entity_id: "{{ camera_sub }}"
           data:
             filename: "{{ file_dir }}/{{ base }}_2.jpg"
-        - delay:
-            milliseconds: "{{ (frame_interval | float(0.7) * 1000) | int }}"
-        - action: camera.snapshot
-          continue_on_error: true
-          target:
-            entity_id: "{{ camera_sub }}"
-          data:
-            filename: "{{ file_dir }}/{{ base }}_3.jpg"
+        - if:
+            - condition: template
+              value_template: "{{ frame_count | int(3) >= 3 }}"
+          then:
+            - delay:
+                milliseconds: "{{ (frame_interval | float(0.7) * 1000) | int }}"
+            - action: camera.snapshot
+              continue_on_error: true
+              target:
+                entity_id: "{{ camera_sub }}"
+              data:
+                filename: "{{ file_dir }}/{{ base }}_3.jpg"
 
         # ------------------------------------------------------------ First pass
         - action: ai_task.generate_data
@@ -462,7 +483,7 @@ actions:
             entity_id: "{{ ai_task_entity }}"
             task_name: "{{ camera_name }} camera alert"
             instructions: &first_prompt >-
-              You are a home security camera assistant. Images 1 to 3 are
+              You are a home security camera assistant. Images 1 to {{ frame_count }} are
               consecutive low-resolution frames, about {{ frame_interval }} seconds
               apart (oldest first), from the "{{ camera_name }}" camera. The camera's
               "{{ detected }}" sensor triggered. Local time is
@@ -475,7 +496,7 @@ actions:
 
 
               Rules:
-              - Vehicles that are parked and do not move between frames 1 to 3 are part
+              - Vehicles that are parked and do not move between frames 1 to {{ frame_count }} are part
               of the scene. Ignore them completely: never mention them and never
               flag them as unknown.
               - notify: true if a person, or a vehicle that is moving, arriving or
@@ -494,7 +515,7 @@ actions:
               - urgency: "urgent" only for {{ urgent_criteria }}. Otherwise "normal".
               - needs_detail: true if the frames are too small, dark or blurry to
               tell who or what it is or what they are doing.
-              - best_image: the number (1, 2 or 3) of the frame in which the main
+              - best_image: the number (1 to {{ frame_count }}) of the frame in which the main
               person, moving vehicle or animal is most clearly visible.
 
               {{ extra_instructions }}
@@ -546,13 +567,14 @@ actions:
                       - "1"
                       - "2"
                       - "3"
-            attachments: &first_attachments
-              - media_content_id: "{{ media_dir }}/{{ base }}_1.jpg"
-                media_content_type: image/jpeg
-              - media_content_id: "{{ media_dir }}/{{ base }}_2.jpg"
-                media_content_type: image/jpeg
-              - media_content_id: "{{ media_dir }}/{{ base }}_3.jpg"
-                media_content_type: image/jpeg
+            # One attachment per frame taken (2 or 3).
+            attachments: &first_attachments >-
+              {%- set ns = namespace(a=[]) -%}
+              {%- for n in frame_numbers -%}
+                {%- set ns.a = ns.a + [{'media_content_id': media_dir ~ '/' ~ base ~ '_' ~ n ~ '.jpg',
+                                        'media_content_type': 'image/jpeg'}] -%}
+              {%- endfor -%}
+              {{ ns.a }}
 
         - variables:
             ai_result: >-
@@ -591,7 +613,7 @@ actions:
             # The low-resolution frame the AI picked; the middle frame if it didn't.
             image_file: >-
               {%- set b = (ai_result.best_image | default('') | string | trim) if ai_ok else '' -%}
-              {{ base }}_{{ b if b in ['1', '2', '3'] else '2' }}.jpg
+              {{ base }}_{{ b if b in frame_numbers else '2' }}.jpg
 
         # ------------------------------------------------------ First notification
         - if:

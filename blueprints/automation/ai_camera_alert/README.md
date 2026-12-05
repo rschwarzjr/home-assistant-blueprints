@@ -10,9 +10,9 @@ LLM Vision blueprint.
 
 1. **Trigger:** a person, vehicle or pet detection `binary_sensor` turns on.
    Use the camera's AI sensors, not plain motion.
-2. **Snapshots:** three substream frames (`<camera>_<timestamp>_1..3.jpg`) are
-   taken about 0.7 s apart and saved under `/media/snapshots/`.
-3. **First AI pass:** one `ai_task.generate_data` call with the three frames
+2. **Snapshots:** three substream frames (`<camera>_<timestamp>_1..3.jpg`), or
+   two if you choose the faster setting, are taken about 0.7 s apart and saved under `/media/snapshots/`.
+3. **First AI pass:** one `ai_task.generate_data` call with the frames
    returns `notify`, `subject` (person, vehicle, animal or nothing),
    `summary` (15 words or fewer), `urgency`,
    `unknown_vehicle`, `needs_detail` and `best_image`.
@@ -74,6 +74,7 @@ alert is still sent with the image; you can turn this off.
 | | Household vehicles and regular visitors | Free text, so the AI can flag unknown vehicles |
 | | What counts as urgent | Given to the AI |
 | | Extra instructions | Optional |
+| | Frames sent to the AI | 3 (default) or 2. Two is about 2 s faster; fine for views without cars |
 | | Time between frames | Default 0.7 s |
 | | Notify if the AI call fails | Default on |
 | | Notify for animals | Default off |
