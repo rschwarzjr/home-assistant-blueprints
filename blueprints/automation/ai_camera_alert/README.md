@@ -12,23 +12,23 @@ LLM Vision blueprint.
    camera's AI sensors, not plain motion.
 2. **Snapshots:** three substream frames (`<camera>_<timestamp>_1..3.jpg`) are
    taken about 0.7 s apart. At the same time one full-resolution snapshot
-   (`_4k.jpg`) is taken from the main stream. All are saved under
-   `/media/snapshots/`.
+   (`_4k.jpg`) is taken from the main stream for the second pass. All are
+   saved under `/media/snapshots/`.
 3. **First AI pass:** one `ai_task.generate_data` call with the three frames
    returns `notify`, `summary` (15 words or fewer), `urgency`,
-   `unknown_vehicle` and `needs_detail`.
+   `unknown_vehicle`, `needs_detail` and `best_image`.
 4. **Notification:** the title is the camera name and the message is the
-   summary. The image is the full-resolution snapshot, unless the subject had
-   already walked out of it (it is slower to capture). With "Let the AI pick
-   the notification image" on, the AI also sees the full-resolution snapshot
-   and returns `best_image`, so the alert shows whichever image has the
-   subject in it. A per-event `tag` is
-   set, and tapping opens the camera.
-5. **4K second pass (optional):** this runs when an unknown vehicle is seen,
-   when it is dark, when the AI asks for more detail, or when the person or
-   vehicle is still there after the lingering time. The full-resolution image
-   goes to the AI, and the notification is replaced (same tag) with a richer
-   description of up to 40 words.
+   summary. The image is the low-resolution frame the AI picked as showing
+   the subject best, so it always matches what the AI saw. The
+   full-resolution snapshot is never shown. A per-event `tag` is set, and
+   tapping opens the camera.
+5. **4K second pass (optional):** this runs when the first look is urgent, an
+   unknown vehicle is seen, the AI asks for more detail, the person or vehicle
+   is still there after the lingering time, or (off by default) it is dark.
+   The full-resolution snapshot goes to the AI, and the notification text is
+   replaced (same tag) with a richer description of up to 40 words. The image
+   stays the same. If the subject has already left the snapshot, the
+   notification is left as it is.
 6. **Quiet hours** (default 10 PM to 6 AM): no notifications unless the AI says
    the event is urgent. Urgent events use iOS critical alerts (or
    time-sensitive) and an Android "Camera urgent" channel.
@@ -59,7 +59,7 @@ alert is still sent with the image; you can turn this off.
 | --- | --- | --- |
 | Camera | Camera name | Notification title, and the camera name used in the AI prompt |
 | | Low-resolution camera | Substream; frames go to the AI |
-| | Full-resolution camera | Main stream; notification image and the second pass |
+| | Full-resolution camera | Main stream; used only by the second pass, never shown |
 | | Detection sensors | Person and vehicle binary sensors |
 | AI | AI Task entity | For example `ai_task.google_ai_task` |
 | | Backup AI Task entity | Optional. Tried only if the main call fails; use a different model |
@@ -68,8 +68,7 @@ alert is still sent with the image; you can turn this off.
 | | Extra instructions | Optional |
 | | Time between frames | Default 0.7 s |
 | | Notify if the AI call fails | Default on |
-| | Let the AI pick the notification image | Default on; the AI also sees the full-res snapshot and picks the best image |
-| 4K second pass | Enable, plus one toggle per criterion and the lingering time | Default all on, 30 s |
+| 4K second pass | Enable, plus one toggle per criterion and the lingering time | Urgent, unknown vehicle, more detail and lingering on; dark off; 30 s |
 | Notifications | Phones | Mobile App devices; `notify.mobile_app_<original device name>` is derived |
 | | Extra notify services | Exact names, if a derived name is wrong |
 | | Tap action | Blank opens the camera's more-info dialog |

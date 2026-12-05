@@ -1,5 +1,5 @@
 blueprint:
-  name: AI Camera Alert v1.2.0
+  name: AI Camera Alert v1.3.0
   description: >
     Sends an AI-described camera notification when a person or vehicle
     detection sensor turns on. Built on Home Assistant's AI Task
@@ -9,14 +9,18 @@ blueprint:
 
     First pass (fast): three low-resolution substream frames are sent in one
     AI call that returns structured output (notify, summary, urgency, unknown
-    vehicle, needs detail). At the same time a full-resolution snapshot is
-    taken from the main ("Clear") stream for the notification image.
+    vehicle, needs detail, best image). The notification shows the frame the
+    AI picked as showing the subject best. At the same time a
+    full-resolution snapshot is taken from the main ("Clear") stream for the
+    second pass; it is never shown in the notification.
 
 
-    Second pass (optional): when an unknown vehicle is seen, it is dark, a
-    person or vehicle lingers, or the AI asks for more detail, the full
-    resolution snapshot is sent to the AI again and the notification is
-    replaced (same tag) with a richer description.
+    Second pass (optional): when the first look is urgent, an unknown vehicle
+    is seen, a person or vehicle lingers, the AI asks for more detail, or
+    (optionally) it is dark, the full-resolution snapshot is sent to the AI
+    and the notification text is replaced (same tag) with a richer
+    description. If the subject has left the snapshot, the notification is
+    left as it is.
 
 
     Quiet hours suppress notifications unless the AI marks the event urgent.
@@ -49,12 +53,12 @@ blueprint:
             entity:
               domain: camera
         camera_clear:
-          name: Full-resolution camera (for the alert image)
+          name: Full-resolution camera (for the second AI pass)
           description: >
             The main stream camera entity, for example the Reolink "Clear"
             stream. Reolink disables this entity by default; enable it under
-            the camera's entities first. Used for the notification image and
-            the second AI pass.
+            the camera's entities first. Used only by the second AI pass for a
+            closer look; it is never shown in the notification.
           selector:
             entity:
               domain: camera
@@ -141,18 +145,6 @@ blueprint:
           default: true
           selector:
             boolean: {}
-        ai_picks_image:
-          name: Let the AI pick the notification image
-          description: >
-            Also send the full-resolution snapshot to the first AI call and
-            let the AI choose the image that shows the subject best. Fixes
-            alerts where someone walked out of frame before the slower
-            full-resolution snapshot was taken (a low-resolution frame is
-            used instead). Adds a little time to the first AI call. Off:
-            always use the full-resolution snapshot.
-          default: true
-          selector:
-            boolean: {}
     second_pass_section:
       name: 4K second pass
       icon: mdi:magnify-plus-outline
@@ -162,8 +154,14 @@ blueprint:
           name: Enable the second pass
           description: >
             Run a second AI call on the full-resolution snapshot when any of
-            the criteria below match, then replace the notification with a
-            more detailed description.
+            the criteria below match, then replace the notification text with
+            a more detailed description. The image stays the same.
+          default: true
+          selector:
+            boolean: {}
+        second_pass_urgent:
+          name: When the first look marks it urgent
+          description: Get a closer look before you act on an urgent alert.
           default: true
           selector:
             boolean: {}
@@ -174,7 +172,10 @@ blueprint:
             boolean: {}
         second_pass_night:
           name: When it is dark (sun below the horizon)
-          default: true
+          description: >
+            Every night-time event, routine or not. Off by default; urgent
+            night-time events are covered by the urgent option above.
+          default: false
           selector:
             boolean: {}
         second_pass_needs_detail:
@@ -316,9 +317,9 @@ variables:
   extra_instructions: !input extra_instructions
   frame_interval: !input frame_interval
   fallback_notify: !input fallback_notify
-  ai_picks_image: !input ai_picks_image
   second_pass_enabled: !input second_pass_enabled
   sp_unknown_vehicle: !input second_pass_unknown_vehicle
+  sp_urgent: !input second_pass_urgent
   sp_night: !input second_pass_night
   sp_needs_detail: !input second_pass_needs_detail
   sp_lingering: !input second_pass_lingering
@@ -415,16 +416,6 @@ actions:
               filename: "{{ file_dir }}/{{ base }}_4k.jpg"
 
   # ------------------------------------------------------------ First pass
-  - variables:
-      include_4k: "{{ ai_picks_image and clear_ok }}"
-      first_attachment_list: >-
-        {%- set ns = namespace(a=[]) -%}
-        {%- for f in ['_1.jpg', '_2.jpg', '_3.jpg'] + (['_4k.jpg'] if include_4k else []) -%}
-          {%- set ns.a = ns.a + [{'media_content_id': media_dir ~ '/' ~ base ~ f,
-                                  'media_content_type': 'image/jpeg'}] -%}
-        {%- endfor -%}
-        {{ ns.a }}
-
   - action: ai_task.generate_data
     continue_on_error: true
     response_variable: ai
@@ -434,10 +425,7 @@ actions:
       instructions: &first_prompt >-
         You are a home security camera assistant. Images 1 to 3 are
         consecutive low-resolution frames, about {{ frame_interval }} seconds
-        apart (oldest first), from the "{{ camera_name }}" camera.
-        {%- if include_4k %} Image 4 is a high-resolution snapshot taken at
-        about the same time as image 1; the subject may already have left it.
-        {%- endif %} The camera's
+        apart (oldest first), from the "{{ camera_name }}" camera. The camera's
         "{{ detected }}" sensor triggered. Local time is
         {{ now().strftime('%-I:%M %p') }} and it is
         {{ 'dark' if is_night else 'daylight' }}.
@@ -462,9 +450,8 @@ actions:
         - urgency: "urgent" only for {{ urgent_criteria }}. Otherwise "normal".
         - needs_detail: true if the frames are too small, dark or blurry to
         tell who or what it is or what they are doing.
-        - best_image: the number of the image in which the main person or
-        moving vehicle is most clearly visible.
-        {%- if include_4k %} Choose 4 if they are clearly visible in image 4.{% endif %}
+        - best_image: the number (1, 2 or 3) of the frame in which the main
+        person or moving vehicle is most clearly visible.
 
         {{ extra_instructions }}
       structure: &first_structure
@@ -505,8 +492,13 @@ actions:
                 - "1"
                 - "2"
                 - "3"
-                - "4"
-      attachments: &first_attachments "{{ first_attachment_list }}"
+      attachments: &first_attachments
+        - media_content_id: "{{ media_dir }}/{{ base }}_1.jpg"
+          media_content_type: image/jpeg
+        - media_content_id: "{{ media_dir }}/{{ base }}_2.jpg"
+          media_content_type: image/jpeg
+        - media_content_id: "{{ media_dir }}/{{ base }}_3.jpg"
+          media_content_type: image/jpeg
 
   - variables:
       ai_result: >-
@@ -542,14 +534,10 @@ actions:
       unknown_vehicle: "{{ ai_ok and ai_result.unknown_vehicle | bool(false) }}"
       needs_detail: "{{ ai_ok and ai_result.needs_detail | bool(false) }}"
       send_first: "{{ notify_flag and (not in_quiet or urgent) }}"
-      # The AI's pick when it saw the full-resolution snapshot; otherwise the
-      # full-resolution snapshot if there is one.
+      # The low-resolution frame the AI picked; the middle frame if it didn't.
       image_file: >-
         {%- set b = (ai_result.best_image | default('') | string | trim) if ai_ok else '' -%}
-        {%- if include_4k and ai_ok and b in ['1', '2', '3'] -%}{{ base }}_{{ b }}.jpg
-        {%- elif clear_ok -%}{{ base }}_4k.jpg
-        {%- else -%}{{ base }}_3.jpg{%- endif -%}
-      subject_in_4k: "{{ image_file.endswith('_4k.jpg') }}"
+        {{ base }}_{{ b if b in ['1', '2', '3'] else '2' }}.jpg
 
   # ------------------------------------------------------ First notification
   - if:
@@ -601,14 +589,10 @@ actions:
       - variables:
           reasons_now: >-
             {%- set r = [] -%}
-            {#- A re-read of the full-resolution snapshot only helps if the
-                subject is in it; otherwise only the lingering check (with a
-                fresh snapshot) can trigger the second pass. -#}
-            {%- if subject_in_4k -%}
-              {%- if sp_unknown_vehicle and unknown_vehicle -%}{%- set r = r + ['an unknown vehicle'] -%}{%- endif -%}
-              {%- if sp_needs_detail and needs_detail -%}{%- set r = r + ['more detail was requested'] -%}{%- endif -%}
-              {%- if sp_night and is_night -%}{%- set r = r + ['it is dark'] -%}{%- endif -%}
-            {%- endif -%}
+            {%- if sp_urgent and urgent -%}{%- set r = r + ['it may be urgent'] -%}{%- endif -%}
+            {%- if sp_unknown_vehicle and unknown_vehicle -%}{%- set r = r + ['an unknown vehicle'] -%}{%- endif -%}
+            {%- if sp_needs_detail and needs_detail -%}{%- set r = r + ['more detail was requested'] -%}{%- endif -%}
+            {%- if sp_night and is_night -%}{%- set r = r + ['it is dark'] -%}{%- endif -%}
             {{ r }}
           check_linger: "{{ reasons_now | length == 0 and sp_lingering and trigger_entity != '' }}"
       # Wait for the sensor to clear, up to the lingering time measured from
@@ -665,6 +649,8 @@ actions:
                 not match the household vehicles or regular visitors.
                 - urgency: "urgent" only for {{ urgent_criteria }}. Otherwise
                 "normal".
+                - subject_visible: false if no person or moving vehicle is
+                visible in this image (they may already have left).
 
                 {{ extra_instructions }}
               structure: &detail_structure
@@ -683,6 +669,11 @@ actions:
                         - urgent
                 unknown_vehicle:
                   description: True if a moving or arriving vehicle is not a household or regular vehicle.
+                  required: true
+                  selector:
+                    boolean: {}
+                subject_visible:
+                  description: False if no person or moving vehicle is visible in the image.
                   required: true
                   selector:
                     boolean: {}
@@ -712,14 +703,16 @@ actions:
                     {{ ai2_backup.data if (ai2_backup is defined and ai2_backup.data is mapping
                        and ai2_backup.data.description is defined) else {} }}
           - variables:
-              ai2_ok: "{{ ai2_result | length > 0 }}"
+              # Only use the closer look if the subject is actually in it.
+              ai2_ok: "{{ ai2_result | length > 0 and ai2_result.subject_visible | default(true) | bool(true) }}"
               urgent2: >-
                 {{ urgent or (ai2_ok and ai2_result.urgency | default('normal') == 'urgent') }}
               unknown2: >-
                 {{ (ai2_result.unknown_vehicle | bool(false)) if ai2_ok else unknown_vehicle }}
               description: "{{ ai2_result.description | trim if ai2_ok else summary }}"
               send_second: "{{ ai2_ok and (send_first or urgent2) }}"
-          # Same tag, so this replaces the first notification. Android
+          # Same tag, so this replaces the first notification. The image stays
+          # the low-resolution frame; only the text changes. Android
           # alert_once stops a second sound unless the update is new.
           - if:
               - condition: template
@@ -736,7 +729,7 @@ actions:
                              ~ (' · Unknown vehicle' if unknown2 else '') }}
                         message: "{{ description }}"
                         data:
-                          image: "{{ notify_image_dir }}/{{ detail_file }}"
+                          image: "{{ notify_image_dir }}/{{ image_file }}"
                           tag: "{{ tag }}"
                           group: "ai_camera_{{ camera_slug }}"
                           url: "{{ click_target }}"
