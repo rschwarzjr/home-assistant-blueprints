@@ -15,7 +15,8 @@ restart Home Assistant:
 ```yaml
 shell_command:
   camera_snapshot_cleanup: >-
-    find /media/{{ folder }} -maxdepth 1 -type f -name '*.jpg' -mmin +{{ minutes }} -delete
+    find /media/{{ folder | default('snapshots', true) }} -maxdepth 1 -type f -name '*.jpg'
+    -mmin +{{ minutes | default(10080, true) | int(10080) }} -delete
 ```
 
 If you already have a `shell_command:` section, add only the

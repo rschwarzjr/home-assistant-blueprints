@@ -1,5 +1,5 @@
 blueprint:
-  name: AI Camera Snapshot Cleanup v1.0.0
+  name: AI Camera Snapshot Cleanup v1.0.1
   description: >
     Deletes old camera snapshots (.jpg files) from a folder under /media once
     a day, for example the snapshots saved by the AI Camera Alert blueprint.
@@ -11,8 +11,9 @@ blueprint:
 
     shell_command:
       camera_snapshot_cleanup: >-
-        find /media/{{ folder }} -maxdepth 1 -type f -name '*.jpg'
-        -mmin +{{ minutes }} -delete
+        find /media/{{ folder | default('snapshots', true) }} -maxdepth 1
+        -type f -name '*.jpg'
+        -mmin +{{ minutes | default(10080, true) | int(10080) }} -delete
 
 
     Only files directly in the folder are deleted, never subfolders.
