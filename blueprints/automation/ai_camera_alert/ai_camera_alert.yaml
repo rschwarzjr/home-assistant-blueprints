@@ -25,7 +25,7 @@ blueprint:
 
 
     Snapshots are saved under /media/<folder>/ with timestamped filenames.
-    See the README for the daily cleanup automation.
+    Use the AI Camera Snapshot Cleanup blueprint to delete old snapshots.
   domain: automation
   source_url: https://github.com/rschwarzjr/home-assistant-blueprints/blob/main/blueprints/automation/ai_camera_alert/ai_camera_alert.yaml  # yamllint disable-line rule:line-length
   homeassistant:

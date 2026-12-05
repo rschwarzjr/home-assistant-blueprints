@@ -85,9 +85,9 @@ alert is still sent with the image; you can turn this off.
       - /media
   ```
 
-- [`packages/ai_camera_snapshot_cleanup.yaml`](../../../packages/ai_camera_snapshot_cleanup.yaml)
-  adds a `shell_command` and a daily automation. Together they delete
-  snapshots older than 7 days.
+- Old snapshots are deleted by the companion
+  [AI Camera Snapshot Cleanup](../ai_camera_snapshot_cleanup/README.md)
+  blueprint. It needs a one-time `shell_command` in `configuration.yaml`.
 
 ## Phone setup
 
