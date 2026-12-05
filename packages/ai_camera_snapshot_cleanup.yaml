@@ -1,0 +1,28 @@
+# Daily cleanup for AI Camera Alert snapshots.
+#
+# This is a Home Assistant package, not a blueprint. Either:
+#   - save it as /config/packages/ai_camera_snapshot_cleanup.yaml with
+#     `homeassistant: packages: !include_dir_named packages` in
+#     configuration.yaml, or
+#   - copy the shell_command block into configuration.yaml and the
+#     automation into automations.yaml (or create it in the UI).
+# Restart Home Assistant after adding the shell_command.
+
+shell_command:
+  # Deletes .jpg files older than `days` from the snapshot folder.
+  # Change the path if you changed "Snapshot folder under /media".
+  cleanup_camera_snapshots: >-
+    find /media/snapshots -maxdepth 1 -type f -name '*.jpg' -mtime +{{ days | int(7) }} -delete
+
+automation:
+  - id: ai_camera_snapshot_cleanup
+    alias: AI camera snapshot cleanup
+    description: Delete camera alert snapshots older than N days, once a day.
+    mode: single
+    triggers:
+      - trigger: time
+        at: "03:17:00"
+    actions:
+      - action: shell_command.cleanup_camera_snapshots
+        data:
+          days: 7
