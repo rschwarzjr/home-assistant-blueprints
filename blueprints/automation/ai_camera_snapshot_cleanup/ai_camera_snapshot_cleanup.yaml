@@ -1,0 +1,98 @@
+blueprint:
+  name: AI Camera Snapshot Cleanup v1.0.1
+  description: >
+    Deletes old camera snapshots (.jpg files) from a folder under /media once
+    a day, for example the snapshots saved by the AI Camera Alert blueprint.
+
+
+    Requires a one-time shell_command in configuration.yaml (a blueprint
+    cannot create one). Add this and restart Home Assistant:
+
+
+    shell_command:
+      camera_snapshot_cleanup: >-
+        find /media/{{ folder | default('snapshots', true) }} -maxdepth 1
+        -type f -name '*.jpg'
+        -mmin +{{ minutes | default(10080, true) | int(10080) }} -delete
+
+
+    Only files directly in the folder are deleted, never subfolders.
+  domain: automation
+  source_url: https://github.com/rschwarzjr/home-assistant-blueprints/blob/main/blueprints/automation/ai_camera_snapshot_cleanup/ai_camera_snapshot_cleanup.yaml  # yamllint disable-line rule:line-length
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    snapshot_folder:
+      name: Snapshot folder under /media
+      description: >
+        The folder to clean, relative to /media. Must match the AI Camera
+        Alert blueprint's "Snapshot folder under /media". Letters, numbers,
+        dashes, underscores and slashes only.
+      default: snapshots
+      selector:
+        text: {}
+    keep_days:
+      name: Keep snapshots for
+      description: Snapshots older than this are deleted.
+      default: 7
+      selector:
+        number:
+          min: 1
+          max: 365
+          step: 1
+          unit_of_measurement: days
+          mode: box
+    run_time:
+      name: Time of day
+      description: When the daily cleanup runs.
+      default: "03:17:00"
+      selector:
+        time: {}
+
+mode: single
+
+variables:
+  snapshot_folder: !input snapshot_folder
+  keep_days: !input keep_days
+  folder: "{{ snapshot_folder | trim | trim('/') }}"
+  # Guards the find command: a plain relative path only, never empty, never
+  # climbing out of /media.
+  folder_ok: >-
+    {{ folder | length > 0 and folder is match('^[A-Za-z0-9_\-/]+$') and '..' not in folder }}
+  minutes: "{{ (keep_days | int(7)) * 1440 }}"
+
+triggers:
+  - trigger: time
+    at: !input run_time
+
+actions:
+  - if:
+      - condition: template
+        value_template: "{{ not folder_ok }}"
+    then:
+      - action: logbook.log
+        data:
+          name: AI camera snapshot cleanup
+          message: >-
+            Skipped: "{{ snapshot_folder }}" is not a valid folder name. Use
+            letters, numbers, dashes, underscores and slashes only.
+    else:
+      - action: shell_command.camera_snapshot_cleanup
+        continue_on_error: true
+        response_variable: result
+        data:
+          folder: "{{ folder }}"
+          minutes: "{{ minutes }}"
+      - action: logbook.log
+        data:
+          name: AI camera snapshot cleanup
+          message: >-
+            {% if result is defined and result.returncode | default(1) == 0 %}
+              Deleted snapshots older than {{ keep_days | int(7) }} days from
+              /media/{{ folder }}.
+            {% else %}
+              Failed for /media/{{ folder }}. Check that the
+              camera_snapshot_cleanup shell_command is in configuration.yaml
+              and Home Assistant was restarted.
+              {{ (result.stderr | default('')) if result is defined else '' }}
+            {% endif %}

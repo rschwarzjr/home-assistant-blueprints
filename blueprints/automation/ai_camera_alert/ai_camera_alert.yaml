@@ -1,0 +1,757 @@
+blueprint:
+  name: AI Camera Alert v1.3.0
+  description: >
+    Sends an AI-described camera notification when a person or vehicle
+    detection sensor turns on. Built on Home Assistant's AI Task
+    (ai_task.generate_data), so it works with any AI Task provider that
+    supports image attachments (for example Google Generative AI / Gemini).
+
+
+    First pass (fast): three low-resolution substream frames are sent in one
+    AI call that returns structured output (notify, summary, urgency, unknown
+    vehicle, needs detail, best image). The notification shows the frame the
+    AI picked as showing the subject best. At the same time a
+    full-resolution snapshot is taken from the main ("Clear") stream for the
+    second pass; it is never shown in the notification.
+
+
+    Second pass (optional): when the first look is urgent, an unknown vehicle
+    is seen, a person or vehicle lingers, the AI asks for more detail, or
+    (optionally) it is dark, the full-resolution snapshot is sent to the AI
+    and the notification text is replaced (same tag) with a richer
+    description. If the subject has left the snapshot, the notification is
+    left as it is.
+
+
+    Quiet hours suppress notifications unless the AI marks the event urgent.
+    Urgent alerts use iOS critical alerts (or time-sensitive) and a high
+    priority Android channel. A cooldown keeps one visit to one alert.
+
+
+    Snapshots are saved under /media/<folder>/ with timestamped filenames.
+    Use the AI Camera Snapshot Cleanup blueprint to delete old snapshots.
+  domain: automation
+  source_url: https://github.com/rschwarzjr/home-assistant-blueprints/blob/main/blueprints/automation/ai_camera_alert/ai_camera_alert.yaml  # yamllint disable-line rule:line-length
+  homeassistant:
+    min_version: "2025.8.0"
+  input:
+    camera_section:
+      name: Camera
+      icon: mdi:cctv
+      input:
+        camera_name:
+          name: Camera name
+          description: Used as the notification title and in the AI prompt.
+          selector:
+            text: {}
+        camera_substream:
+          name: Low-resolution camera (for the AI)
+          description: >
+            The substream camera entity, for example the Reolink "Fluent"
+            stream (around 640x360). Three frames from it are sent to the AI.
+          selector:
+            entity:
+              domain: camera
+        camera_clear:
+          name: Full-resolution camera (for the second AI pass)
+          description: >
+            The main stream camera entity, for example the Reolink "Clear"
+            stream. Reolink disables this entity by default; enable it under
+            the camera's entities first. Used only by the second AI pass for a
+            closer look; it is never shown in the notification.
+          selector:
+            entity:
+              domain: camera
+        trigger_sensors:
+          name: Detection sensors
+          description: >
+            Person and vehicle detection binary sensors for this camera (for
+            example the Reolink "Person" and "Vehicle" sensors). Any of them
+            turning on starts an alert. Do not use plain motion sensors.
+          selector:
+            entity:
+              domain: binary_sensor
+              multiple: true
+    ai_section:
+      name: AI
+      icon: mdi:robot-outline
+      input:
+        ai_task_entity:
+          name: AI Task entity
+          description: >
+            The AI Task entity to use, for example the one created by the
+            Google Generative AI integration. It must support attachments.
+          selector:
+            entity:
+              domain: ai_task
+        ai_task_backup:
+          name: Backup AI Task entity (optional)
+          description: >
+            Used only when the main AI Task call fails, for example when its
+            free-tier daily limit is used up. Point it at a different model
+            than the main entity (each Gemini model has its own quota). Leave
+            blank for no backup.
+          default: ""
+          selector:
+            entity:
+              domain: ai_task
+        household_description:
+          name: Household vehicles and regular visitors
+          description: >
+            Free text describing the cars that belong here and people who
+            visit regularly, so the AI can flag an unknown vehicle. Example:
+            "Silver Toyota RAV4 SUV and black Honda Civic sedan are ours. A
+            white USPS van comes most days around noon."
+          default: ""
+          selector:
+            text:
+              multiline: true
+        urgent_criteria:
+          name: What counts as urgent
+          description: >
+            Given to the AI to decide when an event is urgent. Urgent events
+            override quiet hours and use critical alerts.
+          default: >-
+            someone trying door handles, car doors or windows, forcing entry,
+            carrying a weapon, wearing a mask or hiding their face at night,
+            taking a package or property, fire or smoke, or a person who has
+            fallen or appears injured
+          selector:
+            text:
+              multiline: true
+        extra_instructions:
+          name: Extra instructions (optional)
+          description: Any extra rules for the AI, added to the end of the prompt.
+          default: ""
+          selector:
+            text:
+              multiline: true
+        frame_interval:
+          name: Time between frames
+          description: Gap between the three substream frames.
+          default: 0.7
+          selector:
+            number:
+              min: 0.2
+              max: 3
+              step: 0.1
+              unit_of_measurement: s
+              mode: slider
+        fallback_notify:
+          name: Notify if the AI call fails
+          description: >
+            If the AI call fails (for example a free-tier rate limit), still
+            send a basic "<sensor> detected" alert with the image.
+          default: true
+          selector:
+            boolean: {}
+    second_pass_section:
+      name: 4K second pass
+      icon: mdi:magnify-plus-outline
+      collapsed: true
+      input:
+        second_pass_enabled:
+          name: Enable the second pass
+          description: >
+            Run a second AI call on the full-resolution snapshot when any of
+            the criteria below match, then replace the notification text with
+            a more detailed description. The image stays the same.
+          default: true
+          selector:
+            boolean: {}
+        second_pass_urgent:
+          name: When the first look marks it urgent
+          description: Get a closer look before you act on an urgent alert.
+          default: true
+          selector:
+            boolean: {}
+        second_pass_unknown_vehicle:
+          name: When an unknown vehicle is seen
+          default: true
+          selector:
+            boolean: {}
+        second_pass_night:
+          name: When it is dark (sun below the horizon)
+          description: >
+            Every night-time event, routine or not. Off by default; urgent
+            night-time events are covered by the urgent option above.
+          default: false
+          selector:
+            boolean: {}
+        second_pass_needs_detail:
+          name: When the AI asks for more detail
+          default: true
+          selector:
+            boolean: {}
+        second_pass_lingering:
+          name: When the person or vehicle lingers
+          description: >
+            The detection sensor that started the alert is still on after the
+            lingering time below. A fresh full-resolution snapshot is taken.
+          default: true
+          selector:
+            boolean: {}
+        linger_seconds:
+          name: Lingering time
+          description: Seconds after the detection before it counts as lingering.
+          default: 30
+          selector:
+            number:
+              min: 5
+              max: 300
+              step: 5
+              unit_of_measurement: s
+    notify_section:
+      name: Notifications
+      icon: mdi:cellphone-message
+      input:
+        notify_devices:
+          name: Phones (Mobile App devices)
+          description: >
+            Phones to notify. The notify.mobile_app_* service is worked out
+            from each device's original name. If a phone doesn't receive
+            alerts, add its service under "Extra notify services" instead.
+          default: []
+          selector:
+            device:
+              integration: mobile_app
+              multiple: true
+        notify_services_extra:
+          name: Extra notify services (optional)
+          description: >
+            Exact notify service names, one per entry, for example
+            mobile_app_my_phone (the "notify." prefix is optional).
+          default: []
+          selector:
+            text:
+              multiple: true
+        tap_action:
+          name: Tap action (optional)
+          description: >
+            What opens when the notification is tapped. Leave blank to open
+            the full-resolution camera. A dashboard path such as
+            /lovelace/cameras also works.
+          default: ""
+          selector:
+            text: {}
+        urgent_critical:
+          name: Urgent alerts use critical alerts
+          description: >
+            On: urgent alerts are iOS critical alerts (sound even on silent).
+            Off: they are time-sensitive. Android uses a separate
+            "Camera urgent" channel either way; set it to override Do Not
+            Disturb on the phone.
+          default: true
+          selector:
+            boolean: {}
+    timing_section:
+      name: Quiet hours, cooldown and storage
+      icon: mdi:timer-cog-outline
+      collapsed: true
+      input:
+        quiet_enabled:
+          name: Enable quiet hours
+          description: No notifications during quiet hours unless the AI marks the event urgent.
+          default: true
+          selector:
+            boolean: {}
+        quiet_start:
+          name: Quiet hours start
+          default: "22:00:00"
+          selector:
+            time: {}
+        quiet_end:
+          name: Quiet hours end
+          default: "06:00:00"
+          selector:
+            time: {}
+        cooldown:
+          name: Cooldown
+          description: >
+            After an alert, ignore new detections on this camera for this
+            long, so one visit produces one alert.
+          default: 60
+          selector:
+            number:
+              min: 0
+              max: 900
+              step: 5
+              unit_of_measurement: s
+        false_trigger_cooldown:
+          name: Cooldown after a false trigger
+          description: >
+            After a detection the AI says is nothing (shadows, parked cars,
+            rain), ignore new detections for this long. This stops a flapping
+            sensor from using up the AI quota. Keep it short: a real visitor
+            who arrives during it is only picked up if the sensor turns on
+            again afterwards. 0 turns it off.
+          default: 20
+          selector:
+            number:
+              min: 0
+              max: 300
+              step: 5
+              unit_of_measurement: s
+        snapshot_folder:
+          name: Snapshot folder under /media
+          description: >
+            Snapshots are saved to /media/<this folder>/. The cleanup
+            automation in the README deletes old files from it.
+          default: snapshots
+          selector:
+            text: {}
+
+# Single mode: detections that arrive while an alert (and its cooldown) is
+# running are dropped, which is what gives one alert per visit.
+mode: single
+max_exceeded: silent
+
+variables:
+  camera_name: !input camera_name
+  camera_sub: !input camera_substream
+  camera_clear: !input camera_clear
+  ai_task_entity: !input ai_task_entity
+  ai_task_backup: !input ai_task_backup
+  household: !input household_description
+  urgent_criteria: !input urgent_criteria
+  extra_instructions: !input extra_instructions
+  frame_interval: !input frame_interval
+  fallback_notify: !input fallback_notify
+  second_pass_enabled: !input second_pass_enabled
+  sp_unknown_vehicle: !input second_pass_unknown_vehicle
+  sp_urgent: !input second_pass_urgent
+  sp_night: !input second_pass_night
+  sp_needs_detail: !input second_pass_needs_detail
+  sp_lingering: !input second_pass_lingering
+  linger_seconds: !input linger_seconds
+  notify_devices: !input notify_devices
+  notify_services_extra: !input notify_services_extra
+  tap_action: !input tap_action
+  urgent_critical: !input urgent_critical
+  quiet_enabled: !input quiet_enabled
+  quiet_start: !input quiet_start
+  quiet_end: !input quiet_end
+  cooldown: !input cooldown
+  false_trigger_cooldown: !input false_trigger_cooldown
+  snapshot_folder: !input snapshot_folder
+  camera_slug: "{{ camera_name | slugify }}"
+  folder: "{{ snapshot_folder | trim('/ ') }}"
+  file_dir: "/media/{{ folder }}"
+  media_dir: "media-source://media_source/local/{{ folder }}"
+  notify_image_dir: "/media/local/{{ folder }}"
+  notify_services: >-
+    {%- set ns = namespace(s=[]) -%}
+    {%- for d in notify_devices -%}
+      {%- set n = device_attr(d, 'name') -%}
+      {%- if n -%}{%- set ns.s = ns.s + ['mobile_app_' ~ (n | slugify)] -%}{%- endif -%}
+    {%- endfor -%}
+    {%- for s in notify_services_extra -%}
+      {%- set ns.s = ns.s + [s | trim | replace('notify.', '')] -%}
+    {%- endfor -%}
+    {{ ns.s | reject('eq', '') | unique | list }}
+  click_target: >-
+    {{ tap_action | trim if tap_action | trim else 'entityId:' ~ camera_clear }}
+
+triggers:
+  - trigger: state
+    entity_id: !input trigger_sensors
+    from: "off"
+    to: "on"
+
+actions:
+  - variables:
+      ts: "{{ now().strftime('%Y%m%d_%H%M%S') }}"
+      base: "{{ camera_slug }}_{{ ts }}"
+      tag: "ai_camera_{{ camera_slug }}_{{ ts }}"
+      has_trigger: "{{ trigger is defined and trigger.to_state is defined and trigger.to_state is not none }}"
+      detected: "{{ trigger.to_state.name if has_trigger else 'Manual test' }}"
+      trigger_entity: "{{ trigger.entity_id if has_trigger else '' }}"
+      trigger_ts: "{{ as_timestamp(trigger.to_state.last_changed) if has_trigger else as_timestamp(now()) }}"
+      is_night: "{{ is_state('sun.sun', 'below_horizon') }}"
+      clear_ok: "{{ states(camera_clear) not in ['unavailable', 'unknown'] }}"
+      in_quiet: >-
+        {%- if not quiet_enabled -%}false
+        {%- else -%}
+          {%- set n = now().strftime('%H:%M:%S') -%}
+          {%- if quiet_start <= quiet_end -%}{{ quiet_start <= n < quiet_end }}
+          {%- else -%}{{ n >= quiet_start or n < quiet_end }}{%- endif -%}
+        {%- endif -%}
+
+  # ------------------------------------------------------------- Snapshots
+  # Three substream frames for the AI, and the full-resolution snapshot for
+  # the notification, captured at the same time.
+  - parallel:
+      - sequence:
+          - action: camera.snapshot
+            continue_on_error: true
+            target:
+              entity_id: "{{ camera_sub }}"
+            data:
+              filename: "{{ file_dir }}/{{ base }}_1.jpg"
+          - delay:
+              milliseconds: "{{ (frame_interval | float(0.7) * 1000) | int }}"
+          - action: camera.snapshot
+            continue_on_error: true
+            target:
+              entity_id: "{{ camera_sub }}"
+            data:
+              filename: "{{ file_dir }}/{{ base }}_2.jpg"
+          - delay:
+              milliseconds: "{{ (frame_interval | float(0.7) * 1000) | int }}"
+          - action: camera.snapshot
+            continue_on_error: true
+            target:
+              entity_id: "{{ camera_sub }}"
+            data:
+              filename: "{{ file_dir }}/{{ base }}_3.jpg"
+      - if:
+          - condition: template
+            value_template: "{{ clear_ok }}"
+        then:
+          - action: camera.snapshot
+            continue_on_error: true
+            target:
+              entity_id: "{{ camera_clear }}"
+            data:
+              filename: "{{ file_dir }}/{{ base }}_4k.jpg"
+
+  # ------------------------------------------------------------ First pass
+  - action: ai_task.generate_data
+    continue_on_error: true
+    response_variable: ai
+    data:
+      entity_id: "{{ ai_task_entity }}"
+      task_name: "{{ camera_name }} camera alert"
+      instructions: &first_prompt >-
+        You are a home security camera assistant. Images 1 to 3 are
+        consecutive low-resolution frames, about {{ frame_interval }} seconds
+        apart (oldest first), from the "{{ camera_name }}" camera. The camera's
+        "{{ detected }}" sensor triggered. Local time is
+        {{ now().strftime('%-I:%M %p') }} and it is
+        {{ 'dark' if is_night else 'daylight' }}.
+
+
+        Household vehicles and regular visitors:
+        {{ household if household | trim else 'Not provided.' }}
+
+
+        Rules:
+        - Vehicles that are parked and do not move between frames 1 to 3 are part
+        of the scene. Ignore them completely: never mention them and never
+        flag them as unknown.
+        - notify: true if a person, or a vehicle that is moving, arriving or
+        leaving, is visible. false if there is nothing like that (shadows,
+        headlights, rain, insects, animals only, or only parked vehicles).
+        - summary: at most 15 words, plain language, saying who or what is
+        doing what, for example "Delivery driver leaving a package at the
+        front door". No preamble such as "The image shows".
+        - unknown_vehicle: true only if a moving or arriving vehicle does not
+        match the household vehicles or regular visitors above.
+        - urgency: "urgent" only for {{ urgent_criteria }}. Otherwise "normal".
+        - needs_detail: true if the frames are too small, dark or blurry to
+        tell who or what it is or what they are doing.
+        - best_image: the number (1, 2 or 3) of the frame in which the main
+        person or moving vehicle is most clearly visible.
+
+        {{ extra_instructions }}
+      structure: &first_structure
+        notify:
+          description: True if a person or a moving, arriving or leaving vehicle is visible.
+          required: true
+          selector:
+            boolean: {}
+        summary:
+          description: What is happening, at most 15 words.
+          required: true
+          selector:
+            text: {}
+        urgency:
+          description: normal or urgent.
+          required: true
+          selector:
+            select:
+              options:
+                - normal
+                - urgent
+        unknown_vehicle:
+          description: True if a moving or arriving vehicle is not a household or regular vehicle.
+          required: true
+          selector:
+            boolean: {}
+        needs_detail:
+          description: True if a closer, higher-resolution look is needed.
+          required: true
+          selector:
+            boolean: {}
+        best_image:
+          description: Number of the image that shows the subject most clearly.
+          required: true
+          selector:
+            select:
+              options:
+                - "1"
+                - "2"
+                - "3"
+      attachments: &first_attachments
+        - media_content_id: "{{ media_dir }}/{{ base }}_1.jpg"
+          media_content_type: image/jpeg
+        - media_content_id: "{{ media_dir }}/{{ base }}_2.jpg"
+          media_content_type: image/jpeg
+        - media_content_id: "{{ media_dir }}/{{ base }}_3.jpg"
+          media_content_type: image/jpeg
+
+  - variables:
+      ai_result: >-
+        {{ ai.data if (ai is defined and ai.data is mapping and ai.data.summary is defined) else {} }}
+
+  # Retry on the backup AI Task entity if the main one failed (for example a
+  # used-up daily quota). The variables action updates ai_result above.
+  - if:
+      - condition: template
+        value_template: "{{ ai_result | length == 0 and ai_task_backup | default('', true) | length > 0 }}"
+    then:
+      - action: ai_task.generate_data
+        continue_on_error: true
+        response_variable: ai_backup
+        data:
+          entity_id: "{{ ai_task_backup }}"
+          task_name: "{{ camera_name }} camera alert (backup)"
+          instructions: *first_prompt
+          structure: *first_structure
+          attachments: *first_attachments
+      - variables:
+          ai_result: >-
+            {{ ai_backup.data if (ai_backup is defined and ai_backup.data is mapping
+               and ai_backup.data.summary is defined) else {} }}
+
+  - variables:
+      ai_ok: "{{ ai_result | length > 0 }}"
+      notify_flag: >-
+        {{ (ai_result.notify | bool(true)) if ai_ok else fallback_notify }}
+      summary: >-
+        {{ ai_result.summary | trim if ai_ok else detected ~ ' (AI description unavailable)' }}
+      urgent: "{{ ai_ok and ai_result.urgency | default('normal') == 'urgent' }}"
+      unknown_vehicle: "{{ ai_ok and ai_result.unknown_vehicle | bool(false) }}"
+      needs_detail: "{{ ai_ok and ai_result.needs_detail | bool(false) }}"
+      send_first: "{{ notify_flag and (not in_quiet or urgent) }}"
+      # The low-resolution frame the AI picked; the middle frame if it didn't.
+      image_file: >-
+        {%- set b = (ai_result.best_image | default('') | string | trim) if ai_ok else '' -%}
+        {{ base }}_{{ b if b in ['1', '2', '3'] else '2' }}.jpg
+
+  # ------------------------------------------------------ First notification
+  - if:
+      - condition: template
+        value_template: "{{ send_first }}"
+    then:
+      - repeat:
+          for_each: "{{ notify_services }}"
+          sequence:
+            - action: "notify.{{ repeat.item }}"
+              continue_on_error: true
+              data:
+                title: >-
+                  {{ ('⚠️ ' if urgent else '') ~ camera_name
+                     ~ (' · Unknown vehicle' if unknown_vehicle else '') }}
+                message: "{{ summary }}"
+                data:
+                  image: "{{ notify_image_dir }}/{{ image_file }}"
+                  tag: "{{ tag }}"
+                  group: "ai_camera_{{ camera_slug }}"
+                  url: "{{ click_target }}"
+                  clickAction: "{{ click_target }}"
+                  ttl: 0
+                  priority: high
+                  channel: "{{ 'Camera urgent' if urgent else 'Camera alerts' }}"
+                  importance: high
+                  push:
+                    interruption-level: >-
+                      {{ ('critical' if urgent_critical else 'time-sensitive') if urgent else 'active' }}
+                    sound: >-
+                      {{ {'name': 'default', 'critical': 1, 'volume': 1.0}
+                         if urgent and urgent_critical else 'default' }}
+    else:
+      - action: logbook.log
+        data:
+          name: "AI camera alert: {{ camera_name }}"
+          message: >-
+            Not notified ({{ 'quiet hours' if notify_flag else 'nothing of interest' }}):
+            {{ summary }}
+
+  # ------------------------------------------------------------ Second pass
+  # Runs when the first pass found something worth reporting, including
+  # during quiet hours, so a non-urgent first look at night can still become
+  # urgent once the full-resolution image is checked.
+  - if:
+      - condition: template
+        value_template: "{{ second_pass_enabled and ai_ok and notify_flag and clear_ok }}"
+    then:
+      - variables:
+          reasons_now: >-
+            {%- set r = [] -%}
+            {%- if sp_urgent and urgent -%}{%- set r = r + ['it may be urgent'] -%}{%- endif -%}
+            {%- if sp_unknown_vehicle and unknown_vehicle -%}{%- set r = r + ['an unknown vehicle'] -%}{%- endif -%}
+            {%- if sp_needs_detail and needs_detail -%}{%- set r = r + ['more detail was requested'] -%}{%- endif -%}
+            {%- if sp_night and is_night -%}{%- set r = r + ['it is dark'] -%}{%- endif -%}
+            {{ r }}
+          check_linger: "{{ reasons_now | length == 0 and sp_lingering and trigger_entity != '' }}"
+      # Wait for the sensor to clear, up to the lingering time measured from
+      # the detection. Finishes straight away when no lingering check is needed.
+      - wait_template: >-
+          {{ not check_linger or not is_state(trigger_entity, 'on') }}
+        timeout: >-
+          {{ [ (linger_seconds | int(30))
+               - (as_timestamp(now()) - trigger_ts | float(0)), 1 ] | max | int }}
+        continue_on_timeout: true
+      - variables:
+          lingering: "{{ check_linger and not wait.completed }}"
+          reasons: "{{ reasons_now + (['the subject is lingering'] if lingering else []) }}"
+          detail_file: "{{ base ~ ('_4k_linger.jpg' if lingering else '_4k.jpg') }}"
+      - if:
+          - condition: template
+            value_template: "{{ reasons | length > 0 }}"
+        then:
+          - if:
+              - condition: template
+                value_template: "{{ lingering }}"
+            then:
+              - action: camera.snapshot
+                continue_on_error: true
+                target:
+                  entity_id: "{{ camera_clear }}"
+                data:
+                  filename: "{{ file_dir }}/{{ detail_file }}"
+          - action: ai_task.generate_data
+            continue_on_error: true
+            response_variable: ai2
+            data:
+              entity_id: "{{ ai_task_entity }}"
+              task_name: "{{ camera_name }} camera alert detail"
+              instructions: &detail_prompt >-
+                You are a home security camera assistant. The attached image is
+                a full-resolution snapshot from the "{{ camera_name }}" camera.
+                A quick look at low-resolution frames said: "{{ summary }}".
+                A closer look is needed because {{ reasons | join(', ') }}.
+                Local time is {{ now().strftime('%-I:%M %p') }}.
+
+
+                Household vehicles and regular visitors:
+                {{ household if household | trim else 'Not provided.' }}
+
+
+                Rules:
+                - Ignore parked vehicles that are part of the scene.
+                - description: at most 40 words. Describe the people (clothing,
+                what they carry, what they are doing) and any moving or
+                arriving vehicle (colour, type, make if clear, company logos,
+                licence plate if readable).
+                - unknown_vehicle: true only if a moving or arriving vehicle does
+                not match the household vehicles or regular visitors.
+                - urgency: "urgent" only for {{ urgent_criteria }}. Otherwise
+                "normal".
+                - subject_visible: false if no person or moving vehicle is
+                visible in this image (they may already have left).
+
+                {{ extra_instructions }}
+              structure: &detail_structure
+                description:
+                  description: Detailed description, at most 40 words.
+                  required: true
+                  selector:
+                    text: {}
+                urgency:
+                  description: normal or urgent.
+                  required: true
+                  selector:
+                    select:
+                      options:
+                        - normal
+                        - urgent
+                unknown_vehicle:
+                  description: True if a moving or arriving vehicle is not a household or regular vehicle.
+                  required: true
+                  selector:
+                    boolean: {}
+                subject_visible:
+                  description: False if no person or moving vehicle is visible in the image.
+                  required: true
+                  selector:
+                    boolean: {}
+              attachments: &detail_attachments
+                - media_content_id: "{{ media_dir }}/{{ detail_file }}"
+                  media_content_type: image/jpeg
+          - variables:
+              ai2_result: >-
+                {{ ai2.data if (ai2 is defined and ai2.data is mapping
+                   and ai2.data.description is defined) else {} }}
+          - if:
+              - condition: template
+                value_template: >-
+                  {{ ai2_result | length == 0 and ai_task_backup | default('', true) | length > 0 }}
+            then:
+              - action: ai_task.generate_data
+                continue_on_error: true
+                response_variable: ai2_backup
+                data:
+                  entity_id: "{{ ai_task_backup }}"
+                  task_name: "{{ camera_name }} camera alert detail (backup)"
+                  instructions: *detail_prompt
+                  structure: *detail_structure
+                  attachments: *detail_attachments
+              - variables:
+                  ai2_result: >-
+                    {{ ai2_backup.data if (ai2_backup is defined and ai2_backup.data is mapping
+                       and ai2_backup.data.description is defined) else {} }}
+          - variables:
+              # Only use the closer look if the subject is actually in it.
+              ai2_ok: "{{ ai2_result | length > 0 and ai2_result.subject_visible | default(true) | bool(true) }}"
+              urgent2: >-
+                {{ urgent or (ai2_ok and ai2_result.urgency | default('normal') == 'urgent') }}
+              unknown2: >-
+                {{ (ai2_result.unknown_vehicle | bool(false)) if ai2_ok else unknown_vehicle }}
+              description: "{{ ai2_result.description | trim if ai2_ok else summary }}"
+              send_second: "{{ ai2_ok and (send_first or urgent2) }}"
+          # Same tag, so this replaces the first notification. The image stays
+          # the low-resolution frame; only the text changes. Android
+          # alert_once stops a second sound unless the update is new.
+          - if:
+              - condition: template
+                value_template: "{{ send_second }}"
+            then:
+              - repeat:
+                  for_each: "{{ notify_services }}"
+                  sequence:
+                    - action: "notify.{{ repeat.item }}"
+                      continue_on_error: true
+                      data:
+                        title: >-
+                          {{ ('⚠️ ' if urgent2 else '') ~ camera_name
+                             ~ (' · Unknown vehicle' if unknown2 else '') }}
+                        message: "{{ description }}"
+                        data:
+                          image: "{{ notify_image_dir }}/{{ image_file }}"
+                          tag: "{{ tag }}"
+                          group: "ai_camera_{{ camera_slug }}"
+                          url: "{{ click_target }}"
+                          clickAction: "{{ click_target }}"
+                          ttl: 0
+                          priority: high
+                          channel: "{{ 'Camera urgent' if urgent2 else 'Camera alerts' }}"
+                          importance: high
+                          alert_once: "{{ send_first and urgent2 == urgent }}"
+                          push:
+                            interruption-level: >-
+                              {%- if urgent2 -%}{{ 'critical' if urgent_critical else 'time-sensitive' }}
+                              {%- elif send_first -%}passive
+                              {%- else -%}active{%- endif -%}
+                            sound: >-
+                              {%- if urgent2 and urgent_critical -%}
+                                {{ {'name': 'default', 'critical': 1, 'volume': 1.0} }}
+                              {%- elif send_first and urgent2 == urgent -%}none
+                              {%- else -%}default{%- endif -%}
+
+  # --------------------------------------------------------------- Cooldown
+  # Single mode drops new detections while this delay runs. A false trigger
+  # gets the shorter cooldown so a flapping sensor can't drain the AI quota.
+  - delay:
+      seconds: "{{ (cooldown | int(60)) if notify_flag else (false_trigger_cooldown | int(20)) }}"

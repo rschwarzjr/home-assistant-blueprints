@@ -1,0 +1,13 @@
+# One-time setup for the AI Camera Snapshot Cleanup blueprint.
+#
+# A blueprint cannot create a shell_command, so add this once, either:
+#   - as this file in /config/packages/ (if configuration.yaml has
+#     `homeassistant: packages: !include_dir_named packages`), or
+#   - by copying the shell_command block into configuration.yaml.
+# Restart Home Assistant afterwards. The folder and retention are set in the
+# blueprint, so this never needs changing.
+
+shell_command:
+  camera_snapshot_cleanup: >-
+    find /media/{{ folder | default('snapshots', true) }} -maxdepth 1 -type f -name '*.jpg'
+    -mmin +{{ minutes | default(10080, true) | int(10080) }} -delete
