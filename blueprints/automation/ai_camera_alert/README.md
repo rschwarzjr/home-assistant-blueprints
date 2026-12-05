@@ -8,12 +8,13 @@ LLM Vision blueprint.
 
 ## How it works
 
-1. **Trigger:** a person or vehicle detection `binary_sensor` turns on. Use the
-   camera's AI sensors, not plain motion.
+1. **Trigger:** a person, vehicle or pet detection `binary_sensor` turns on.
+   Use the camera's AI sensors, not plain motion.
 2. **Snapshots:** three substream frames (`<camera>_<timestamp>_1..3.jpg`) are
    taken about 0.7 s apart and saved under `/media/snapshots/`.
 3. **First AI pass:** one `ai_task.generate_data` call with the three frames
-   returns `notify`, `summary` (15 words or fewer), `urgency`,
+   returns `notify`, `subject` (person, vehicle, animal or nothing),
+   `summary` (15 words or fewer), `urgency`,
    `unknown_vehicle`, `needs_detail` and `best_image`.
 4. **Notification:** the title is the camera name and the message is the
    summary. The image is the low-resolution frame the AI picked as showing
@@ -35,6 +36,12 @@ LLM Vision blueprint.
 7. **Cooldown:** `mode: single` plus a delay (default 60 s) give one alert per
    visit. A false trigger, where the AI finds nothing, gets a shorter cooldown
    (default 20 s), so a flapping sensor can't use up the daily AI quota.
+8. **Animals:** with **Notify for animals** on, animals are reported too (say
+   in the household description which pets to report or ignore). After an
+   animal event, or one where the AI found nothing, the cooldown watches the
+   person and vehicle sensors instead of just waiting. If one turned on, even
+   while the animal was still being checked, the automation runs again for
+   it straight away, so a pet never blocks a person alert (up to 5 rounds).
 
 If the AI call fails, for example because a free-tier rate limit was hit, the
 optional **backup AI Task entity** is tried next. On Gemini's free tier each
@@ -60,7 +67,8 @@ alert is still sent with the image; you can turn this off.
 | Camera | Camera name | Notification title, and the camera name used in the AI prompt |
 | | Low-resolution camera | Substream; frames go to the AI |
 | | Full-resolution camera | Main stream; used only by the second pass, never shown |
-| | Detection sensors | Person and vehicle binary sensors |
+| | Detection sensors | Person, vehicle and optionally pet binary sensors |
+| | Animal sensors | Optional. Blank means any sensor with "pet" or "animal" in its ID |
 | AI | AI Task entity | For example `ai_task.google_ai_task` |
 | | Backup AI Task entity | Optional. Tried only if the main call fails; use a different model |
 | | Household vehicles and regular visitors | Free text, so the AI can flag unknown vehicles |
@@ -68,6 +76,7 @@ alert is still sent with the image; you can turn this off.
 | | Extra instructions | Optional |
 | | Time between frames | Default 0.7 s |
 | | Notify if the AI call fails | Default on |
+| | Notify for animals | Default off |
 | 4K second pass | Enable, plus one toggle per criterion and the lingering time | Urgent, unknown vehicle, more detail and lingering on; dark off; 30 s |
 | Notifications | Phones | Mobile App devices; `notify.mobile_app_<original device name>` is derived |
 | | Extra notify services | Exact names, if a derived name is wrong |
@@ -105,7 +114,7 @@ alert is still sent with the image; you can turn this off.
 1. Open the automation, choose **Run actions**, and check the trace. A manual
    run has no trigger sensor, so the lingering check is skipped. Walk in front
    of the camera for a real test.
-2. Confirm that the notification shows the full-resolution image and the
+2. Confirm that the notification shows the image the AI picked and the
    summary, and that tapping it opens the camera.
 3. At night, or with the second pass criteria on, confirm that the notification
    is replaced with the longer description.
