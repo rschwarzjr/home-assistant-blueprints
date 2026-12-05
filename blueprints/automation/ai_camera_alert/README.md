@@ -11,9 +11,7 @@ LLM Vision blueprint.
 1. **Trigger:** a person or vehicle detection `binary_sensor` turns on. Use the
    camera's AI sensors, not plain motion.
 2. **Snapshots:** three substream frames (`<camera>_<timestamp>_1..3.jpg`) are
-   taken about 0.7 s apart. At the same time one full-resolution snapshot
-   (`_4k.jpg`) is taken from the main stream for the second pass. All are
-   saved under `/media/snapshots/`.
+   taken about 0.7 s apart and saved under `/media/snapshots/`.
 3. **First AI pass:** one `ai_task.generate_data` call with the three frames
    returns `notify`, `summary` (15 words or fewer), `urgency`,
    `unknown_vehicle`, `needs_detail` and `best_image`.
@@ -25,8 +23,10 @@ LLM Vision blueprint.
 5. **4K second pass (optional):** this runs when the first look is urgent, an
    unknown vehicle is seen, the AI asks for more detail, the person or vehicle
    is still there after the lingering time, or (off by default) it is dark.
-   The full-resolution snapshot goes to the AI, and the notification text is
-   replaced (same tag) with a richer description of up to 40 words. The image
+   A full-resolution snapshot (`_4k.jpg`) is taken at that point (never
+   earlier, so it can't slow down the first alert) and goes to the AI. The
+   notification text is replaced (same tag) with a richer description of up
+   to 40 words. The image
    stays the same. If the subject has already left the snapshot, the
    notification is left as it is.
 6. **Quiet hours** (default 10 PM to 6 AM): no notifications unless the AI says

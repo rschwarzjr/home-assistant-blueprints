@@ -1,5 +1,5 @@
 blueprint:
-  name: AI Camera Alert v1.3.0
+  name: AI Camera Alert v1.4.0
   description: >
     Sends an AI-described camera notification when a person or vehicle
     detection sensor turns on. Built on Home Assistant's AI Task
@@ -10,16 +10,14 @@ blueprint:
     First pass (fast): three low-resolution substream frames are sent in one
     AI call that returns structured output (notify, summary, urgency, unknown
     vehicle, needs detail, best image). The notification shows the frame the
-    AI picked as showing the subject best. At the same time a
-    full-resolution snapshot is taken from the main ("Clear") stream for the
-    second pass; it is never shown in the notification.
+    AI picked as showing the subject best.
 
 
     Second pass (optional): when the first look is urgent, an unknown vehicle
     is seen, a person or vehicle lingers, the AI asks for more detail, or
-    (optionally) it is dark, the full-resolution snapshot is sent to the AI
-    and the notification text is replaced (same tag) with a richer
-    description. If the subject has left the snapshot, the notification is
+    (optionally) it is dark, a full-resolution snapshot is taken from the
+    main ("Clear") stream and sent to the AI, and the notification text is
+    replaced (same tag) with a richer description. If the subject has left the snapshot, the notification is
     left as it is.
 
 
@@ -187,7 +185,7 @@ blueprint:
           name: When the person or vehicle lingers
           description: >
             The detection sensor that started the alert is still on after the
-            lingering time below. A fresh full-resolution snapshot is taken.
+            lingering time below.
           default: true
           selector:
             boolean: {}
@@ -378,42 +376,31 @@ actions:
         {%- endif -%}
 
   # ------------------------------------------------------------- Snapshots
-  # Three substream frames for the AI, and the full-resolution snapshot for
-  # the notification, captured at the same time.
-  - parallel:
-      - sequence:
-          - action: camera.snapshot
-            continue_on_error: true
-            target:
-              entity_id: "{{ camera_sub }}"
-            data:
-              filename: "{{ file_dir }}/{{ base }}_1.jpg"
-          - delay:
-              milliseconds: "{{ (frame_interval | float(0.7) * 1000) | int }}"
-          - action: camera.snapshot
-            continue_on_error: true
-            target:
-              entity_id: "{{ camera_sub }}"
-            data:
-              filename: "{{ file_dir }}/{{ base }}_2.jpg"
-          - delay:
-              milliseconds: "{{ (frame_interval | float(0.7) * 1000) | int }}"
-          - action: camera.snapshot
-            continue_on_error: true
-            target:
-              entity_id: "{{ camera_sub }}"
-            data:
-              filename: "{{ file_dir }}/{{ base }}_3.jpg"
-      - if:
-          - condition: template
-            value_template: "{{ clear_ok }}"
-        then:
-          - action: camera.snapshot
-            continue_on_error: true
-            target:
-              entity_id: "{{ camera_clear }}"
-            data:
-              filename: "{{ file_dir }}/{{ base }}_4k.jpg"
+  # Three substream frames for the AI. The full-resolution snapshot is only
+  # taken if the second pass runs: grabbing it here slowed the first frame
+  # down by 1.5-2 s while the camera was busy encoding it.
+  - action: camera.snapshot
+    continue_on_error: true
+    target:
+      entity_id: "{{ camera_sub }}"
+    data:
+      filename: "{{ file_dir }}/{{ base }}_1.jpg"
+  - delay:
+      milliseconds: "{{ (frame_interval | float(0.7) * 1000) | int }}"
+  - action: camera.snapshot
+    continue_on_error: true
+    target:
+      entity_id: "{{ camera_sub }}"
+    data:
+      filename: "{{ file_dir }}/{{ base }}_2.jpg"
+  - delay:
+      milliseconds: "{{ (frame_interval | float(0.7) * 1000) | int }}"
+  - action: camera.snapshot
+    continue_on_error: true
+    target:
+      entity_id: "{{ camera_sub }}"
+    data:
+      filename: "{{ file_dir }}/{{ base }}_3.jpg"
 
   # ------------------------------------------------------------ First pass
   - action: ai_task.generate_data
@@ -606,21 +593,18 @@ actions:
       - variables:
           lingering: "{{ check_linger and not wait.completed }}"
           reasons: "{{ reasons_now + (['the subject is lingering'] if lingering else []) }}"
-          detail_file: "{{ base ~ ('_4k_linger.jpg' if lingering else '_4k.jpg') }}"
+          detail_file: "{{ base }}_4k.jpg"
       - if:
           - condition: template
             value_template: "{{ reasons | length > 0 }}"
         then:
-          - if:
-              - condition: template
-                value_template: "{{ lingering }}"
-            then:
-              - action: camera.snapshot
-                continue_on_error: true
-                target:
-                  entity_id: "{{ camera_clear }}"
-                data:
-                  filename: "{{ file_dir }}/{{ detail_file }}"
+          # Taken now, only when needed, so it never slows down the first alert.
+          - action: camera.snapshot
+            continue_on_error: true
+            target:
+              entity_id: "{{ camera_clear }}"
+            data:
+              filename: "{{ file_dir }}/{{ detail_file }}"
           - action: ai_task.generate_data
             continue_on_error: true
             response_variable: ai2
