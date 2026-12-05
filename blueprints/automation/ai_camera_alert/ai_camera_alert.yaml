@@ -1,5 +1,5 @@
 blueprint:
-  name: AI Camera Alert v1.0.0
+  name: AI Camera Alert v1.1.0
   description: >
     Sends an AI-described camera notification when a person or vehicle
     detection sensor turns on. Built on Home Assistant's AI Task
@@ -77,6 +77,17 @@ blueprint:
           description: >
             The AI Task entity to use, for example the one created by the
             Google Generative AI integration. It must support attachments.
+          selector:
+            entity:
+              domain: ai_task
+        ai_task_backup:
+          name: Backup AI Task entity (optional)
+          description: >
+            Used only when the main AI Task call fails, for example when its
+            free-tier daily limit is used up. Point it at a different model
+            than the main entity (each Gemini model has its own quota). Leave
+            blank for no backup.
+          default: ""
           selector:
             entity:
               domain: ai_task
@@ -253,6 +264,21 @@ blueprint:
               max: 900
               step: 5
               unit_of_measurement: s
+        false_trigger_cooldown:
+          name: Cooldown after a false trigger
+          description: >
+            After a detection the AI says is nothing (shadows, parked cars,
+            rain), ignore new detections for this long. This stops a flapping
+            sensor from using up the AI quota. Keep it short: a real visitor
+            who arrives during it is only picked up if the sensor turns on
+            again afterwards. 0 turns it off.
+          default: 20
+          selector:
+            number:
+              min: 0
+              max: 300
+              step: 5
+              unit_of_measurement: s
         snapshot_folder:
           name: Snapshot folder under /media
           description: >
@@ -272,6 +298,7 @@ variables:
   camera_sub: !input camera_substream
   camera_clear: !input camera_clear
   ai_task_entity: !input ai_task_entity
+  ai_task_backup: !input ai_task_backup
   household: !input household_description
   urgent_criteria: !input urgent_criteria
   extra_instructions: !input extra_instructions
@@ -291,6 +318,7 @@ variables:
   quiet_start: !input quiet_start
   quiet_end: !input quiet_end
   cooldown: !input cooldown
+  false_trigger_cooldown: !input false_trigger_cooldown
   snapshot_folder: !input snapshot_folder
   camera_slug: "{{ camera_name | slugify }}"
   folder: "{{ snapshot_folder | trim('/ ') }}"
@@ -380,7 +408,7 @@ actions:
     data:
       entity_id: "{{ ai_task_entity }}"
       task_name: "{{ camera_name }} camera alert"
-      instructions: >-
+      instructions: &first_prompt >-
         You are a home security camera assistant. The attached images are 3
         consecutive frames, about {{ frame_interval }} seconds apart (oldest
         first), from the "{{ camera_name }}" camera. The camera's
@@ -410,7 +438,7 @@ actions:
         tell who or what it is or what they are doing.
 
         {{ extra_instructions }}
-      structure:
+      structure: &first_structure
         notify:
           description: True if a person or a moving, arriving or leaving vehicle is visible.
           required: true
@@ -439,7 +467,7 @@ actions:
           required: true
           selector:
             boolean: {}
-      attachments:
+      attachments: &first_attachments
         - media_content_id: "{{ media_dir }}/{{ base }}_1.jpg"
           media_content_type: image/jpeg
         - media_content_id: "{{ media_dir }}/{{ base }}_2.jpg"
@@ -448,14 +476,38 @@ actions:
           media_content_type: image/jpeg
 
   - variables:
-      ai_ok: "{{ ai is defined and ai.data is mapping and ai.data.summary is defined }}"
+      ai_result: >-
+        {{ ai.data if (ai is defined and ai.data is mapping and ai.data.summary is defined) else {} }}
+
+  # Retry on the backup AI Task entity if the main one failed (for example a
+  # used-up daily quota). The variables action updates ai_result above.
+  - if:
+      - condition: template
+        value_template: "{{ ai_result | length == 0 and ai_task_backup | default('', true) | length > 0 }}"
+    then:
+      - action: ai_task.generate_data
+        continue_on_error: true
+        response_variable: ai_backup
+        data:
+          entity_id: "{{ ai_task_backup }}"
+          task_name: "{{ camera_name }} camera alert (backup)"
+          instructions: *first_prompt
+          structure: *first_structure
+          attachments: *first_attachments
+      - variables:
+          ai_result: >-
+            {{ ai_backup.data if (ai_backup is defined and ai_backup.data is mapping
+               and ai_backup.data.summary is defined) else {} }}
+
+  - variables:
+      ai_ok: "{{ ai_result | length > 0 }}"
       notify_flag: >-
-        {{ (ai.data.notify | bool(true)) if ai_ok else fallback_notify }}
+        {{ (ai_result.notify | bool(true)) if ai_ok else fallback_notify }}
       summary: >-
-        {{ ai.data.summary | trim if ai_ok else detected ~ ' (AI description unavailable)' }}
-      urgent: "{{ ai_ok and ai.data.urgency | default('normal') == 'urgent' }}"
-      unknown_vehicle: "{{ ai_ok and ai.data.unknown_vehicle | bool(false) }}"
-      needs_detail: "{{ ai_ok and ai.data.needs_detail | bool(false) }}"
+        {{ ai_result.summary | trim if ai_ok else detected ~ ' (AI description unavailable)' }}
+      urgent: "{{ ai_ok and ai_result.urgency | default('normal') == 'urgent' }}"
+      unknown_vehicle: "{{ ai_ok and ai_result.unknown_vehicle | bool(false) }}"
+      needs_detail: "{{ ai_ok and ai_result.needs_detail | bool(false) }}"
       send_first: "{{ notify_flag and (not in_quiet or urgent) }}"
       image_file: "{{ base ~ ('_4k.jpg' if clear_ok else '_3.jpg') }}"
 
@@ -546,7 +598,7 @@ actions:
             data:
               entity_id: "{{ ai_task_entity }}"
               task_name: "{{ camera_name }} camera alert detail"
-              instructions: >-
+              instructions: &detail_prompt >-
                 You are a home security camera assistant. The attached image is
                 a full-resolution snapshot from the "{{ camera_name }}" camera.
                 A quick look at low-resolution frames said: "{{ summary }}".
@@ -570,7 +622,7 @@ actions:
                 "normal".
 
                 {{ extra_instructions }}
-              structure:
+              structure: &detail_structure
                 description:
                   description: Detailed description, at most 40 words.
                   required: true
@@ -589,17 +641,38 @@ actions:
                   required: true
                   selector:
                     boolean: {}
-              attachments:
+              attachments: &detail_attachments
                 - media_content_id: "{{ media_dir }}/{{ detail_file }}"
                   media_content_type: image/jpeg
           - variables:
-              ai2_ok: >-
-                {{ ai2 is defined and ai2.data is mapping and ai2.data.description is defined }}
+              ai2_result: >-
+                {{ ai2.data if (ai2 is defined and ai2.data is mapping
+                   and ai2.data.description is defined) else {} }}
+          - if:
+              - condition: template
+                value_template: >-
+                  {{ ai2_result | length == 0 and ai_task_backup | default('', true) | length > 0 }}
+            then:
+              - action: ai_task.generate_data
+                continue_on_error: true
+                response_variable: ai2_backup
+                data:
+                  entity_id: "{{ ai_task_backup }}"
+                  task_name: "{{ camera_name }} camera alert detail (backup)"
+                  instructions: *detail_prompt
+                  structure: *detail_structure
+                  attachments: *detail_attachments
+              - variables:
+                  ai2_result: >-
+                    {{ ai2_backup.data if (ai2_backup is defined and ai2_backup.data is mapping
+                       and ai2_backup.data.description is defined) else {} }}
+          - variables:
+              ai2_ok: "{{ ai2_result | length > 0 }}"
               urgent2: >-
-                {{ urgent or (ai2_ok and ai2.data.urgency | default('normal') == 'urgent') }}
+                {{ urgent or (ai2_ok and ai2_result.urgency | default('normal') == 'urgent') }}
               unknown2: >-
-                {{ (ai2.data.unknown_vehicle | bool(false)) if ai2_ok else unknown_vehicle }}
-              description: "{{ ai2.data.description | trim if ai2_ok else summary }}"
+                {{ (ai2_result.unknown_vehicle | bool(false)) if ai2_ok else unknown_vehicle }}
+              description: "{{ ai2_result.description | trim if ai2_ok else summary }}"
               send_second: "{{ ai2_ok and (send_first or urgent2) }}"
           # Same tag, so this replaces the first notification. Android
           # alert_once stops a second sound unless the update is new.
@@ -640,10 +713,7 @@ actions:
                               {%- else -%}default{%- endif -%}
 
   # --------------------------------------------------------------- Cooldown
-  # Single mode drops new detections while this delay runs.
-  - if:
-      - condition: template
-        value_template: "{{ notify_flag }}"
-    then:
-      - delay:
-          seconds: "{{ cooldown | int(60) }}"
+  # Single mode drops new detections while this delay runs. A false trigger
+  # gets the shorter cooldown so a flapping sensor can't drain the AI quota.
+  - delay:
+      seconds: "{{ (cooldown | int(60)) if notify_flag else (false_trigger_cooldown | int(20)) }}"

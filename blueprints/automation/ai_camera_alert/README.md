@@ -29,11 +29,14 @@ LLM Vision blueprint.
    the event is urgent. Urgent events use iOS critical alerts (or
    time-sensitive) and an Android "Camera urgent" channel.
 7. **Cooldown:** `mode: single` plus a delay (default 60 s) give one alert per
-   visit.
+   visit. A false trigger, where the AI finds nothing, gets a shorter cooldown
+   (default 20 s), so a flapping sensor can't use up the daily AI quota.
 
-If the AI call fails, for example because a free-tier rate limit was hit, a
-basic "<sensor> detected" alert is still sent with the image. You can turn
-this off.
+If the AI call fails, for example because a free-tier rate limit was hit, the
+optional **backup AI Task entity** is tried next. On Gemini's free tier each
+model has its own quota, so a second AI Task entry on a different Flash-Lite
+model doubles your headroom. If that fails too, a basic "<sensor> detected"
+alert is still sent with the image; you can turn this off.
 
 ## Requirements
 
@@ -55,6 +58,7 @@ this off.
 | | Full-resolution camera | Main stream; notification image and the second pass |
 | | Detection sensors | Person and vehicle binary sensors |
 | AI | AI Task entity | For example `ai_task.google_ai_task` |
+| | Backup AI Task entity | Optional. Tried only if the main call fails; use a different model |
 | | Household vehicles and regular visitors | Free text, so the AI can flag unknown vehicles |
 | | What counts as urgent | Given to the AI |
 | | Extra instructions | Optional |
@@ -66,6 +70,7 @@ this off.
 | | Tap action | Blank opens the camera's more-info dialog |
 | | Urgent alerts use critical alerts | iOS critical alerts on or off |
 | Quiet hours, cooldown and storage | Quiet hours on, start and end; cooldown; snapshot folder | |
+| | Cooldown after a false trigger | Default 20 s; stops a flapping sensor using up the AI quota |
 
 ## Snapshot storage and cleanup
 
