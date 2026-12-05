@@ -1,5 +1,5 @@
 blueprint:
-  name: AI Camera Alert v1.1.0
+  name: AI Camera Alert v1.2.0
   description: >
     Sends an AI-described camera notification when a person or vehicle
     detection sensor turns on. Built on Home Assistant's AI Task
@@ -138,6 +138,18 @@ blueprint:
           description: >
             If the AI call fails (for example a free-tier rate limit), still
             send a basic "<sensor> detected" alert with the image.
+          default: true
+          selector:
+            boolean: {}
+        ai_picks_image:
+          name: Let the AI pick the notification image
+          description: >
+            Also send the full-resolution snapshot to the first AI call and
+            let the AI choose the image that shows the subject best. Fixes
+            alerts where someone walked out of frame before the slower
+            full-resolution snapshot was taken (a low-resolution frame is
+            used instead). Adds a little time to the first AI call. Off:
+            always use the full-resolution snapshot.
           default: true
           selector:
             boolean: {}
@@ -304,6 +316,7 @@ variables:
   extra_instructions: !input extra_instructions
   frame_interval: !input frame_interval
   fallback_notify: !input fallback_notify
+  ai_picks_image: !input ai_picks_image
   second_pass_enabled: !input second_pass_enabled
   sp_unknown_vehicle: !input second_pass_unknown_vehicle
   sp_night: !input second_pass_night
@@ -402,6 +415,16 @@ actions:
               filename: "{{ file_dir }}/{{ base }}_4k.jpg"
 
   # ------------------------------------------------------------ First pass
+  - variables:
+      include_4k: "{{ ai_picks_image and clear_ok }}"
+      first_attachment_list: >-
+        {%- set ns = namespace(a=[]) -%}
+        {%- for f in ['_1.jpg', '_2.jpg', '_3.jpg'] + (['_4k.jpg'] if include_4k else []) -%}
+          {%- set ns.a = ns.a + [{'media_content_id': media_dir ~ '/' ~ base ~ f,
+                                  'media_content_type': 'image/jpeg'}] -%}
+        {%- endfor -%}
+        {{ ns.a }}
+
   - action: ai_task.generate_data
     continue_on_error: true
     response_variable: ai
@@ -409,9 +432,12 @@ actions:
       entity_id: "{{ ai_task_entity }}"
       task_name: "{{ camera_name }} camera alert"
       instructions: &first_prompt >-
-        You are a home security camera assistant. The attached images are 3
-        consecutive frames, about {{ frame_interval }} seconds apart (oldest
-        first), from the "{{ camera_name }}" camera. The camera's
+        You are a home security camera assistant. Images 1 to 3 are
+        consecutive low-resolution frames, about {{ frame_interval }} seconds
+        apart (oldest first), from the "{{ camera_name }}" camera.
+        {%- if include_4k %} Image 4 is a high-resolution snapshot taken at
+        about the same time as image 1; the subject may already have left it.
+        {%- endif %} The camera's
         "{{ detected }}" sensor triggered. Local time is
         {{ now().strftime('%-I:%M %p') }} and it is
         {{ 'dark' if is_night else 'daylight' }}.
@@ -422,7 +448,7 @@ actions:
 
 
         Rules:
-        - Vehicles that are parked and do not move between the frames are part
+        - Vehicles that are parked and do not move between frames 1 to 3 are part
         of the scene. Ignore them completely: never mention them and never
         flag them as unknown.
         - notify: true if a person, or a vehicle that is moving, arriving or
@@ -436,6 +462,9 @@ actions:
         - urgency: "urgent" only for {{ urgent_criteria }}. Otherwise "normal".
         - needs_detail: true if the frames are too small, dark or blurry to
         tell who or what it is or what they are doing.
+        - best_image: the number of the image in which the main person or
+        moving vehicle is most clearly visible.
+        {%- if include_4k %} Choose 4 if they are clearly visible in image 4.{% endif %}
 
         {{ extra_instructions }}
       structure: &first_structure
@@ -467,13 +496,17 @@ actions:
           required: true
           selector:
             boolean: {}
-      attachments: &first_attachments
-        - media_content_id: "{{ media_dir }}/{{ base }}_1.jpg"
-          media_content_type: image/jpeg
-        - media_content_id: "{{ media_dir }}/{{ base }}_2.jpg"
-          media_content_type: image/jpeg
-        - media_content_id: "{{ media_dir }}/{{ base }}_3.jpg"
-          media_content_type: image/jpeg
+        best_image:
+          description: Number of the image that shows the subject most clearly.
+          required: true
+          selector:
+            select:
+              options:
+                - "1"
+                - "2"
+                - "3"
+                - "4"
+      attachments: &first_attachments "{{ first_attachment_list }}"
 
   - variables:
       ai_result: >-
@@ -509,7 +542,14 @@ actions:
       unknown_vehicle: "{{ ai_ok and ai_result.unknown_vehicle | bool(false) }}"
       needs_detail: "{{ ai_ok and ai_result.needs_detail | bool(false) }}"
       send_first: "{{ notify_flag and (not in_quiet or urgent) }}"
-      image_file: "{{ base ~ ('_4k.jpg' if clear_ok else '_3.jpg') }}"
+      # The AI's pick when it saw the full-resolution snapshot; otherwise the
+      # full-resolution snapshot if there is one.
+      image_file: >-
+        {%- set b = (ai_result.best_image | default('') | string | trim) if ai_ok else '' -%}
+        {%- if include_4k and ai_ok and b in ['1', '2', '3'] -%}{{ base }}_{{ b }}.jpg
+        {%- elif clear_ok -%}{{ base }}_4k.jpg
+        {%- else -%}{{ base }}_3.jpg{%- endif -%}
+      subject_in_4k: "{{ image_file.endswith('_4k.jpg') }}"
 
   # ------------------------------------------------------ First notification
   - if:
@@ -561,9 +601,14 @@ actions:
       - variables:
           reasons_now: >-
             {%- set r = [] -%}
-            {%- if sp_unknown_vehicle and unknown_vehicle -%}{%- set r = r + ['an unknown vehicle'] -%}{%- endif -%}
-            {%- if sp_needs_detail and needs_detail -%}{%- set r = r + ['more detail was requested'] -%}{%- endif -%}
-            {%- if sp_night and is_night -%}{%- set r = r + ['it is dark'] -%}{%- endif -%}
+            {#- A re-read of the full-resolution snapshot only helps if the
+                subject is in it; otherwise only the lingering check (with a
+                fresh snapshot) can trigger the second pass. -#}
+            {%- if subject_in_4k -%}
+              {%- if sp_unknown_vehicle and unknown_vehicle -%}{%- set r = r + ['an unknown vehicle'] -%}{%- endif -%}
+              {%- if sp_needs_detail and needs_detail -%}{%- set r = r + ['more detail was requested'] -%}{%- endif -%}
+              {%- if sp_night and is_night -%}{%- set r = r + ['it is dark'] -%}{%- endif -%}
+            {%- endif -%}
             {{ r }}
           check_linger: "{{ reasons_now | length == 0 and sp_lingering and trigger_entity != '' }}"
       # Wait for the sensor to clear, up to the lingering time measured from

@@ -18,7 +18,11 @@ LLM Vision blueprint.
    returns `notify`, `summary` (15 words or fewer), `urgency`,
    `unknown_vehicle` and `needs_detail`.
 4. **Notification:** the title is the camera name and the message is the
-   summary. The image is the full-resolution snapshot. A per-event `tag` is
+   summary. The image is the full-resolution snapshot, unless the subject had
+   already walked out of it (it is slower to capture). With "Let the AI pick
+   the notification image" on, the AI also sees the full-resolution snapshot
+   and returns `best_image`, so the alert shows whichever image has the
+   subject in it. A per-event `tag` is
    set, and tapping opens the camera.
 5. **4K second pass (optional):** this runs when an unknown vehicle is seen,
    when it is dark, when the AI asks for more detail, or when the person or
@@ -64,6 +68,7 @@ alert is still sent with the image; you can turn this off.
 | | Extra instructions | Optional |
 | | Time between frames | Default 0.7 s |
 | | Notify if the AI call fails | Default on |
+| | Let the AI pick the notification image | Default on; the AI also sees the full-res snapshot and picks the best image |
 | 4K second pass | Enable, plus one toggle per criterion and the lingering time | Default all on, 30 s |
 | Notifications | Phones | Mobile App devices; `notify.mobile_app_<original device name>` is derived |
 | | Extra notify services | Exact names, if a derived name is wrong |
