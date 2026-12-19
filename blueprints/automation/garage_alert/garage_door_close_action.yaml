@@ -5,6 +5,9 @@ blueprint:
     mobile notification created by the Garage Door Open Alerts blueprint.
     Map sensors to covers in the same order.
   domain: automation
+  source_url: https://github.com/rschwarzjr/home-assistant-blueprints/blob/main/blueprints/automation/garage_alert/garage_door_close_action.yaml  # yamllint disable-line rule:line-length
+  homeassistant:
+    min_version: "2024.10.0"
   input:
     garage_door_sensors:
       name: Garage Door Sensors
@@ -21,29 +24,30 @@ blueprint:
           multiple: true
           domain: cover
 
-trigger:
-  - platform: event
+triggers:
+  - trigger: event
     event_type: mobile_app_notification_action
-
-condition:
-  - condition: template
-    value_template: >
-      {{ trigger.event.data.action is string and
-         trigger.event.data.action.startswith('CLOSE_') }}
 
 variables:
   sensors: !input garage_door_sensors
   covers: !input garage_door_covers
   map: "{{ dict(zip(sensors, covers)) }}"
-  pressed: "{{ trigger.event.data.action[6:] }}"
+  # Notification actions without an action name are ignored instead of
+  # logging a template error.
+  action_name: "{{ trigger.event.data.get('action') | default('', true) | string }}"
+  pressed: "{{ action_name[6:] }}"
 
-action:
+conditions:
+  - condition: template
+    value_template: "{{ action_name.startswith('CLOSE_') }}"
+
+actions:
   - choose:
       - conditions:
           - condition: template
             value_template: "{{ pressed in map }}"
         sequence:
-          - service: cover.close_cover
+          - action: cover.close_cover
             target:
               entity_id: "{{ map[pressed] }}"
     default: []
