@@ -1,12 +1,16 @@
 blueprint:
-  name: Mirror Light Sync v1.0.3
+  name: Mirror Light Sync v1.1.0
   description: >
-    Keep a mirror light (ESPHome smart outlet) synced with a closet light switch.
-    When the closet light is ON at any brightness, the outlet turns ON. When the
-    closet light turns OFF, the outlet turns OFF. Includes optional sync on HA start.
+    Keep one or more mirror lights (smart outlets) synced with a closet light
+    switch. When the closet light is ON at any brightness, the outlets turn ON.
+    When the closet light turns OFF, the outlets turn OFF. Outlets that come
+    back online after being unavailable are resynced. Includes optional sync
+    on HA start.
   domain: automation
   # yamllint disable-line rule:line-length
   source_url: https://github.com/rschwarzjr/home-assistant-blueprints/blob/main/blueprints/automation/mirror_light_sync/Mirror_Light_Sync.yaml
+  homeassistant:
+    min_version: "2024.10.0"
 
   input:
     source_light:
@@ -17,46 +21,61 @@ blueprint:
           domain: light
 
     mirror_outlet:
-      name: Mirror Light Outlet (slave)
-      description: The ESPHome smart outlet to control (switch domain).
+      name: Mirror Light Outlets (slaves)
+      description: >
+        One or more smart outlets to control (switch domain). Existing
+        automations with a single outlet keep working.
       selector:
         entity:
           domain: switch
+          multiple: true
 
     startup_sync:
       name: Sync on Home Assistant start
-      description: Ensure the outlet matches the light state when HA restarts.
+      description: Ensure the outlets match the light state when HA restarts.
       default: true
       selector:
         boolean: {}
 
-mode: single
+# Restart so a quick ON then OFF always ends with the outlets matching the
+# light's latest state instead of dropping the second change.
+mode: restart
 max_exceeded: silent
 
-trigger:
-  # Follow ON/OFF changes from the master light
-  - platform: state
+triggers:
+  # Follow ON/OFF changes from the master light (including when it comes back
+  # from unavailable)
+  - trigger: state
     entity_id: !input source_light
-    to: "on"
-  - platform: state
-    entity_id: !input source_light
-    to: "off"
+    to:
+      - "on"
+      - "off"
+
+  # Resync an outlet that comes back online
+  - trigger: state
+    entity_id: !input mirror_outlet
+    from:
+      - unavailable
+      - unknown
+    to:
+      - "on"
+      - "off"
 
   # Optionally resync on HA start
-  - platform: homeassistant
+  - trigger: homeassistant
     event: start
     enabled: !input startup_sync
 
-condition: []
+conditions: []
 
-action:
+actions:
   - choose:
       - conditions:
           - condition: state
             entity_id: !input source_light
             state: "on"
         sequence:
-          - service: switch.turn_on
+          - action: switch.turn_on
             target:
               entity_id: !input mirror_outlet
 
@@ -65,6 +84,6 @@ action:
             entity_id: !input source_light
             state: "off"
         sequence:
-          - service: switch.turn_off
+          - action: switch.turn_off
             target:
               entity_id: !input mirror_outlet
