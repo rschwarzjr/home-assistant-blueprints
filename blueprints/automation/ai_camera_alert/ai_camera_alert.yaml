@@ -1,5 +1,5 @@
 blueprint:
-  name: AI Camera Alert v1.6.1
+  name: AI Camera Alert v1.7.0
   description: >
     Sends an AI-described camera notification when a person or vehicle
     detection sensor turns on. Built on Home Assistant's AI Task
@@ -67,6 +67,19 @@ blueprint:
             sensors for this camera (for example the Reolink "Person",
             "Vehicle" and "Pet" sensors). Any of them turning on starts an
             alert. Do not use plain motion sensors.
+          selector:
+            entity:
+              domain: binary_sensor
+              multiple: true
+        person_sensors:
+          name: Person sensors (optional)
+          description: >
+            Which of the detection sensors above detect people. A person can
+            start a new alert during the cooldown after a vehicle alert, and
+            still sends a basic alert in quiet hours if the AI is unavailable.
+            Leave empty to use every sensor whose entity ID contains "person",
+            "people" or "human".
+          default: []
           selector:
             entity:
               domain: binary_sensor
@@ -359,6 +372,10 @@ variables:
   notify_animals: !input notify_animals
   trigger_sensors: !input trigger_sensors
   animal_sensors: !input animal_sensors
+  person_sensors_input: !input person_sensors
+  person_sensors: >-
+    {{ person_sensors_input if person_sensors_input | length > 0
+       else trigger_sensors | select('search', 'person|people|human') | list }}
   # Sensors that may start a new alert during an animal/nothing cooldown.
   priority_sensors: >-
     {%- set animals = animal_sensors if animal_sensors | length > 0
@@ -407,8 +424,8 @@ triggers:
 
 actions:
   # The event being handled. If a person or vehicle sensor turns on during
-  # the cooldown after an animal (or nothing) event, these are replaced and
-  # the loop below runs again, so a pet never blocks a person alert.
+  # the cooldown after an animal (or nothing) event, or a person sensor after a
+  # vehicle event, these are replaced and the loop below runs again.
   - variables:
       has_trigger: "{{ trigger is defined and trigger.to_state is defined and trigger.to_state is not none }}"
       ev_name: "{{ trigger.to_state.name if has_trigger else 'Manual test' }}"
@@ -418,6 +435,9 @@ actions:
       iter_ts: 0
       # Sensors whose detection the AI already found to be nothing.
       false_sensors: []
+      # What the previous round reported, so a recheck doesn't repeat it.
+      prev_subject: ""
+      prev_unknown: false
 
   - repeat:
       sequence:
@@ -429,6 +449,16 @@ actions:
             # Person/vehicle sensors that are off now. If one of these changes
             # later, it detected something, even if it is off again by then.
             priority_off: "{{ priority_sensors | select('is_state', 'off') | list }}"
+            # Ones that turned on together with this event's sensor. Cameras
+            # often report several detections at the same moment.
+            joined_sensors: >-
+              {%- set ns = namespace(s=[]) -%}
+              {%- for e in priority_sensors
+                    if e != ev_entity and is_state(e, 'on')
+                    and as_timestamp(states[e].last_changed, 0) >= ev_ts | float(0) -%}
+                {%- set ns.s = ns.s + [e] -%}
+              {%- endfor -%}
+              {{ ns.s }}
             ai: {}
             ai_backup: {}
             ai2: {}
@@ -616,7 +646,16 @@ actions:
             needs_detail: "{{ ai_ok and ai_result.needs_detail | bool(false) }}"
             subject: >-
               {{ (ai_result.subject | default('') | string) if ai_ok else '' }}
-            send_first: "{{ notify_flag and (not in_quiet or urgent) }}"
+            # A recheck that only sees the animal or vehicle just reported.
+            repeat_event: >-
+              {{ subject in ['animal', 'vehicle'] and subject == prev_subject and not urgent
+                 and (not unknown_vehicle or prev_unknown) }}
+            # If the AI is down in quiet hours, a person still gets a basic alert.
+            person_fallback: "{{ in_quiet and not ai_ok and trigger_entity in person_sensors }}"
+            send_first: >-
+              {{ notify_flag and not repeat_event and (not in_quiet or urgent or person_fallback) }}
+            # After a vehicle only a person may start a new round.
+            watch_base: "{{ person_sensors if subject == 'vehicle' else priority_sensors }}"
             # The low-resolution frame the AI picked; the middle frame if it didn't.
             image_file: >-
               {%- set b = (ai_result.best_image | default('') | string | trim) if ai_ok else '' -%}
@@ -649,7 +688,8 @@ actions:
                         importance: high
                         push:
                           interruption-level: >-
-                            {{ ('critical' if urgent_critical else 'time-sensitive') if urgent else 'active' }}
+                            {{ ('critical' if urgent_critical else 'time-sensitive') if urgent
+                               else 'time-sensitive' if person_fallback else 'active' }}
                           sound: >-
                             {{ {'name': 'default', 'critical': 1, 'volume': 1.0}
                                if urgent and urgent_critical else 'default' }}
@@ -658,7 +698,8 @@ actions:
               data:
                 name: "AI camera alert: {{ camera_name }}"
                 message: >-
-                  Not notified ({{ 'quiet hours' if notify_flag else 'nothing of interest' }}):
+                  Not notified ({{ 'nothing of interest' if not notify_flag
+                  else 'already reported' if repeat_event else 'quiet hours' }}):
                   {{ summary }}
 
         # ------------------------------------------------------------ Second pass
@@ -667,7 +708,7 @@ actions:
         # urgent once the full-resolution image is checked.
         - if:
             - condition: template
-              value_template: "{{ second_pass_enabled and ai_ok and notify_flag and clear_ok }}"
+              value_template: "{{ second_pass_enabled and ai_ok and notify_flag and not repeat_event and clear_ok }}"
           then:
             - variables:
                 reasons_now: >-
@@ -684,13 +725,14 @@ actions:
                 check_linger: "{{ reasons_now | length == 0 and sp_lingering and trigger_entity != '' }}"
             # Wait for the sensor to clear, up to the lingering time measured from
             # the detection. Finishes straight away when no lingering check is
-            # needed, or if a person or vehicle turns up while an animal lingers.
+            # needed, or if someone turns up while an animal or vehicle lingers.
             - wait_template: >-
                 {%- set ns = namespace(hit=false) -%}
-                {%- if subject == 'animal' -%}
-                  {%- for e in priority_sensors
-                        if as_timestamp(states[e].last_changed, 0) > iter_ts | float(0)
-                        and (is_state(e, 'on') or (is_state(e, 'off') and e in priority_off)) -%}
+                {%- if subject in ['animal', 'vehicle'] -%}
+                  {%- for e in watch_base
+                        if e in joined_sensors
+                        or (as_timestamp(states[e].last_changed, 0) > iter_ts | float(0)
+                        and (is_state(e, 'on') or (is_state(e, 'off') and e in priority_off))) -%}
                     {%- set ns.hit = true -%}
                   {%- endfor -%}
                 {%- endif -%}
@@ -846,8 +888,9 @@ actions:
                                     {%- else -%}default{%- endif -%}
 
         # ------------------------------------------------------------ Cooldown
-        # Single mode drops new triggers while this runs. After a person or
-        # vehicle event (or if the AI failed) this is a plain delay. After an
+        # Single mode drops new triggers while this runs. After a person event
+        # (or if the AI failed) this is a plain delay. After a vehicle event the
+        # person sensors are watched, for example for a driver walking up. After an
         # animal or nothing event, the person/vehicle sensors are watched
         # instead: if one detected something since this round started, the loop
         # runs again for it. Sensors that just gave a false trigger are not
@@ -856,9 +899,9 @@ actions:
             false_sensors: >-
               {{ (false_sensors + [trigger_entity]) if ai_ok and not notify_flag and subject != 'animal'
                  else false_sensors }}
-            watch_sensors: "{{ priority_sensors | reject('in', false_sensors) | list }}"
+            watch_sensors: "{{ watch_base | reject('in', false_sensors) | list }}"
             watch_priority: >-
-              {{ ai_ok and (subject in ['animal', 'nothing'] or not notify_flag)
+              {{ ai_ok and (subject in ['animal', 'vehicle', 'nothing'] or not notify_flag)
                  and watch_sensors | length > 0 and repeat.index < 5 }}
             cooldown_seconds: >-
               {{ (cooldown | int(60)) if notify_flag else (false_trigger_cooldown | int(20)) }}
@@ -869,8 +912,9 @@ actions:
             - wait_template: >-
                 {%- set ns = namespace(hit=false) -%}
                 {%- for e in watch_sensors
-                      if as_timestamp(states[e].last_changed, 0) > iter_ts | float(0)
-                      and (is_state(e, 'on') or (is_state(e, 'off') and e in priority_off)) -%}
+                      if e in joined_sensors
+                      or (as_timestamp(states[e].last_changed, 0) > iter_ts | float(0)
+                      and (is_state(e, 'on') or (is_state(e, 'off') and e in priority_off))) -%}
                   {%- set ns.hit = true -%}
                 {%- endfor -%}
                 {{ ns.hit }}
@@ -886,8 +930,9 @@ actions:
                     ev_entity: >-
                       {%- set ns = namespace(e='', t=0) -%}
                       {%- for e in watch_sensors
-                            if as_timestamp(states[e].last_changed, 0) > iter_ts | float(0)
-                            and (is_state(e, 'on') or (is_state(e, 'off') and e in priority_off)) -%}
+                            if e in joined_sensors
+                            or (as_timestamp(states[e].last_changed, 0) > iter_ts | float(0)
+                            and (is_state(e, 'on') or (is_state(e, 'off') and e in priority_off))) -%}
                         {%- set t = as_timestamp(states[e].last_changed, 0) -%}
                         {%- if t >= ns.t -%}{%- set ns.e = e -%}{%- set ns.t = t -%}{%- endif -%}
                       {%- endfor -%}
@@ -896,6 +941,8 @@ actions:
                     ev_name: "{{ state_attr(ev_entity, 'friendly_name') or ev_entity }}"
                     ev_ts: "{{ as_timestamp(states[ev_entity].last_changed, as_timestamp(now())) }}"
                     again: true
+                    prev_subject: "{{ subject if notify_flag else '' }}"
+                    prev_unknown: "{{ unknown_vehicle }}"
                 - action: logbook.log
                   data:
                     name: "AI camera alert: {{ camera_name }}"
