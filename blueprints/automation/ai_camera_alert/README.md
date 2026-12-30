@@ -39,15 +39,22 @@ LLM Vision blueprint.
 8. **Animals:** with **Notify for animals** on, animals are reported too (say
    in the household description which pets to report or ignore). After an
    animal event, or one where the AI found nothing, the cooldown watches the
-   person and vehicle sensors instead of just waiting. If one turned on, even
-   while the animal was still being checked, the automation runs again for
-   it straight away, so a pet never blocks a person alert (up to 5 rounds).
+   person and vehicle sensors instead of just waiting. If one detected
+   something, even briefly while the animal was still being checked, the
+   automation takes new frames and checks again (up to 5 rounds). Someone who
+   has already left by then won't be in the new frames. A sensor that just gave
+   a false trigger is not watched until the cooldown ends.
+9. **Person after a vehicle:** the cooldown after a vehicle alert watches the
+   person sensors in the same way, so a driver who gets out and walks up gets
+   their own alert. If the new frames only show the same animal or vehicle
+   again, no second alert is sent.
 
 If the AI call fails, for example because a free-tier rate limit was hit, the
 optional **backup AI Task entity** is tried next. On Gemini's free tier each
 model has its own quota, so a second AI Task entry on a different Flash-Lite
 model doubles your headroom. If that fails too, a basic "<sensor> detected"
-alert is still sent with the image; you can turn this off.
+alert is still sent with the image; you can turn this off. In quiet hours this
+basic alert is only sent for person sensors, as a time-sensitive notification.
 
 ## Requirements
 
@@ -68,6 +75,7 @@ alert is still sent with the image; you can turn this off.
 | | Low-resolution camera | Substream; frames go to the AI |
 | | Full-resolution camera | Main stream; used only by the second pass, never shown |
 | | Detection sensors | Person, vehicle and optionally pet binary sensors |
+| | Person sensors | Optional. Blank means any sensor with "person", "people" or "human" in its ID |
 | | Animal sensors | Optional. Blank means any sensor with "pet" or "animal" in its ID |
 | AI | AI Task entity | For example `ai_task.google_ai_task` |
 | | Backup AI Task entity | Optional. Tried only if the main call fails; use a different model |
